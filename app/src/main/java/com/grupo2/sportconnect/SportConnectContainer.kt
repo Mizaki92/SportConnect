@@ -11,6 +11,7 @@ import com.grupo2.sportconnect.domain.repository.AuthRepository
 import com.grupo2.sportconnect.domain.repository.CourtRepository
 import com.grupo2.sportconnect.domain.repository.CommunityGameRepository
 import com.grupo2.sportconnect.domain.repository.WorkshopRepository
+import com.grupo2.sportconnect.domain.repository.VenueAdminRepository
 import com.grupo2.sportconnect.domain.usecase.GetCourtsUseCase
 import com.grupo2.sportconnect.domain.usecase.GetMyReservationsUseCase
 import com.grupo2.sportconnect.domain.usecase.GetPendingReceiptReviewsUseCase
@@ -36,6 +37,16 @@ import com.grupo2.sportconnect.domain.usecase.GetMyCommunityGamesUseCase
 import com.grupo2.sportconnect.domain.usecase.GetOpenCommunityGamesUseCase
 import com.grupo2.sportconnect.domain.usecase.JoinCommunityGameUseCase
 import com.grupo2.sportconnect.domain.usecase.LeaveCommunityGameUseCase
+import com.grupo2.sportconnect.domain.usecase.GetAdminAgendaUseCase
+import com.grupo2.sportconnect.domain.usecase.GetAdminWorkshopSessionsUseCase
+import com.grupo2.sportconnect.domain.usecase.GetAttendanceAuditUseCase
+import com.grupo2.sportconnect.domain.usecase.CheckInWithPassUseCase
+import com.grupo2.sportconnect.domain.usecase.RecordManualAttendanceUseCase
+import com.grupo2.sportconnect.domain.usecase.CorrectAttendanceUseCase
+import com.grupo2.sportconnect.domain.usecase.CloseAttendanceUseCase
+import com.grupo2.sportconnect.domain.usecase.CloseWorkshopAttendanceUseCase
+import com.grupo2.sportconnect.domain.usecase.CancelReservationByAdminUseCase
+import com.grupo2.sportconnect.domain.usecase.CancelWorkshopSessionByAdminUseCase
 
 class SportConnectContainer private constructor(
     val demoCredentialsHint: String?,
@@ -63,7 +74,17 @@ class SportConnectContainer private constructor(
     val createCommunityGame: CreateCommunityGameUseCase,
     val joinCommunityGame: JoinCommunityGameUseCase,
     val leaveCommunityGame: LeaveCommunityGameUseCase,
-    val closeCommunityGame: CloseCommunityGameUseCase
+    val closeCommunityGame: CloseCommunityGameUseCase,
+    val getAdminAgenda: GetAdminAgendaUseCase,
+    val getAdminWorkshopSessions: GetAdminWorkshopSessionsUseCase,
+    val getAttendanceAudit: GetAttendanceAuditUseCase,
+    val checkInWithPass: CheckInWithPassUseCase,
+    val recordManualAttendance: RecordManualAttendanceUseCase,
+    val correctAttendance: CorrectAttendanceUseCase,
+    val closeAttendance: CloseAttendanceUseCase,
+    val closeWorkshopAttendance: CloseWorkshopAttendanceUseCase,
+    val cancelReservationByAdmin: CancelReservationByAdminUseCase,
+    val cancelWorkshopSessionByAdmin: CancelWorkshopSessionByAdminUseCase
 ) {
     companion object {
         fun createDemo(context: Context): SportConnectContainer {
@@ -74,6 +95,7 @@ class SportConnectContainer private constructor(
                 courtRepository = repository,
                 workshopRepository = repository,
                 communityGameRepository = repository,
+                venueAdminRepository = repository,
                 authRepository = repository,
                 demoCredentialsHint = "Deportista: ${InMemorySportConnectRepository.DEMO_EMAIL} · " +
                     "${InMemorySportConnectRepository.DEMO_PASSWORD}\n" +
@@ -88,6 +110,7 @@ class SportConnectContainer private constructor(
                 courtRepository = repository,
                 workshopRepository = repository,
                 communityGameRepository = repository,
+                venueAdminRepository = repository,
                 authRepository = ApiAuthRepository(apiService),
                 demoCredentialsHint = null
             )
@@ -97,6 +120,7 @@ class SportConnectContainer private constructor(
             courtRepository: CourtRepository,
             workshopRepository: WorkshopRepository,
             communityGameRepository: CommunityGameRepository,
+            venueAdminRepository: VenueAdminRepository,
             authRepository: AuthRepository,
             demoCredentialsHint: String?
         ): SportConnectContainer {
@@ -126,7 +150,19 @@ class SportConnectContainer private constructor(
                 createCommunityGame = CreateCommunityGameUseCase(communityGameRepository),
                 joinCommunityGame = JoinCommunityGameUseCase(communityGameRepository),
                 leaveCommunityGame = LeaveCommunityGameUseCase(communityGameRepository),
-                closeCommunityGame = CloseCommunityGameUseCase(communityGameRepository)
+                closeCommunityGame = CloseCommunityGameUseCase(communityGameRepository),
+                getAdminAgenda = GetAdminAgendaUseCase(venueAdminRepository),
+                getAdminWorkshopSessions = GetAdminWorkshopSessionsUseCase(venueAdminRepository),
+                getAttendanceAudit = GetAttendanceAuditUseCase(venueAdminRepository),
+                checkInWithPass = CheckInWithPassUseCase(venueAdminRepository),
+                recordManualAttendance = RecordManualAttendanceUseCase(venueAdminRepository),
+                correctAttendance = CorrectAttendanceUseCase(venueAdminRepository),
+                closeAttendance = CloseAttendanceUseCase(venueAdminRepository),
+                closeWorkshopAttendance = CloseWorkshopAttendanceUseCase(venueAdminRepository),
+                cancelReservationByAdmin = CancelReservationByAdminUseCase(venueAdminRepository),
+                cancelWorkshopSessionByAdmin = CancelWorkshopSessionByAdminUseCase(
+                    venueAdminRepository
+                )
             )
         }
     }

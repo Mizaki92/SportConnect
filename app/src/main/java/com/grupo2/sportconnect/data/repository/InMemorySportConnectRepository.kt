@@ -1,7 +1,12 @@
 package com.grupo2.sportconnect.data.repository
 
 import com.grupo2.sportconnect.domain.model.AthleteRegistration
+import com.grupo2.sportconnect.domain.model.AdminAgendaItem
+import com.grupo2.sportconnect.domain.model.AdminAttendee
 import com.grupo2.sportconnect.domain.model.ActivityType
+import com.grupo2.sportconnect.domain.model.AttendanceAuditEntry
+import com.grupo2.sportconnect.domain.model.AttendanceMethod
+import com.grupo2.sportconnect.domain.model.AttendanceStatus
 import com.grupo2.sportconnect.domain.model.Court
 import com.grupo2.sportconnect.domain.model.CommunityGame
 import com.grupo2.sportconnect.domain.model.CommunityGameDraft
@@ -31,6 +36,7 @@ import com.grupo2.sportconnect.domain.repository.AuthRepository
 import com.grupo2.sportconnect.domain.repository.CourtRepository
 import com.grupo2.sportconnect.domain.repository.CommunityGameRepository
 import com.grupo2.sportconnect.domain.repository.RepositoryException
+import com.grupo2.sportconnect.domain.repository.VenueAdminRepository
 import com.grupo2.sportconnect.domain.repository.WorkshopRepository
 import com.grupo2.sportconnect.domain.usecase.IsReservationAvailableUseCase
 import java.time.Clock
@@ -42,7 +48,8 @@ class InMemorySportConnectRepository(
     private val isReservationAvailable: IsReservationAvailableUseCase =
         IsReservationAvailableUseCase(),
     private val clock: Clock = Clock.systemUTC()
-) : CourtRepository, AuthRepository, WorkshopRepository, CommunityGameRepository {
+) : CourtRepository, AuthRepository, WorkshopRepository, CommunityGameRepository,
+    VenueAdminRepository {
     private val lock = Any()
     private val courts = demoCourts()
     private val reservations = mutableListOf<Reservation>()
@@ -80,6 +87,9 @@ class InMemorySportConnectRepository(
     private val recoveryRequests = mutableListOf<PasswordRecoveryRequest>()
     private val communityGames = mutableListOf<StoredCommunityGame>()
     private var nextCommunityGameId = 1L
+    private val attendanceRecords = mutableMapOf<Pair<Long, String>, StoredAttendance>()
+    private val attendanceAudit = mutableListOf<AttendanceAuditEntry>()
+    private var nextAttendanceAuditId = 1L
 
     init {
         demoWorkshopSessionDrafts(LocalDate.now(clock.withZone(SPORTCONNECT_ZONE)))
@@ -371,6 +381,257 @@ class InMemorySportConnectRepository(
             reservations.filter { it.status == ReservationStatus.IN_REVIEW }
         }
 
+    override suspend fun getAdminAgenda(adminEmail: String): List<AdminAgendaItem> =
+        synchronized(lock) {
+            requireVenueAdmin(adminEmail)
+            expireReservations(clock.millis())
+            reservations.sortedWith(compareBy(Reservation::date, Reservation::startMinutes))
+                .map { reservation ->
+                    val court = courts.firstOrNull { it.name == reservation.courtName }
+                        ?: throw RepositoryException("No se encontró el espacio de la actividad.")
+                    val attendeeEmails = linkedMapOf(
+                        reservation.ownerEmail to if (reservation.activityType == ActivityType.COURT) {
+                            "Responsable"
+                        } else {
+                            "Inscrito"
+                        }
+                    )
+                    if (reservation.activityType == ActivityType.COURT) {
+                        communityGames.firstOrNull { it.game.reservationId == reservation.id }
+                            ?.membershipStatuses
+                            ?.filterValues { it == GameMembershipStatus.JOINED }
+                            ?.keys
+                            ?.forEach { attendeeEmails.putIfAbsent(it, "Jugador de Busco Equipo") }
+                    }
+                    AdminAgendaItem(
+                        reservation = reservation,
+                        venue = court.venue,
+                        sport = court.sport,
+                        attendees = attendeeEmails.map { (email, roleLabel) ->
+                            val account = accounts[email]?.profile
+                            val attendance = attendanceRecords[reservation.id to email]
+                            AdminAttendee(
+                                email = email,
+                                displayName = account?.let {
+                                    listOf(it.firstName, it.lastName)
+                                        .filter(String::isNotBlank)
+                                        .joinToString(" ")
+                                }.orEmpty().ifBlank { email },
+                                roleLabel = roleLabel,
+                                attendanceStatus = attendance?.status,
+                                recordedAtEpochMillis = attendance?.recordedAtEpochMillis
+                            )
+                        },
+                        workshopSessionStatus = reservation.workshopSessionId?.let { sessionId ->
+                            workshopSessions.firstOrNull { it.id == sessionId }?.status
+                        }
+                    )
+                }
+        }
+
+    override suspend fun getAdminWorkshopSessions(adminEmail: String): List<WorkshopSession> =
+        synchronized(lock) {
+            requireVenueAdmin(adminEmail)
+            expireReservations(clock.millis())
+            workshopSessions.map { session ->
+                session.copy(enrolledCount = activeEnrollmentCount(session.id))
+            }
+        }
+
+    override suspend fun getAttendanceAudit(adminEmail: String): List<AttendanceAuditEntry> =
+        synchronized(lock) {
+            requireVenueAdmin(adminEmail)
+            attendanceAudit.sortedByDescending(AttendanceAuditEntry::createdAtEpochMillis)
+        }
+
+    override suspend fun checkInWithPass(
+        adminEmail: String,
+        venue: String,
+        token: String
+    ): Boolean = synchronized(lock) {
+        requireVenueAdmin(adminEmail)
+        val reservation = reservations.firstOrNull { it.passToken == token }
+            ?: return@synchronized false
+        val court = courts.firstOrNull { it.name == reservation.courtName }
+            ?: return@synchronized false
+        if (court.venue != venue.trim() ||
+            reservation.status != ReservationStatus.CONFIRMED ||
+            !reservation.isWithinAttendanceWindow(clock.millis()) ||
+            !isExpectedAttendee(reservation, reservation.ownerEmail)
+        ) {
+            return@synchronized false
+        }
+        recordAttendance(
+            reservation = reservation,
+            attendeeEmail = reservation.ownerEmail,
+            adminEmail = adminEmail,
+            status = AttendanceStatus.PRESENT,
+            method = AttendanceMethod.QR,
+            action = "CHECK_IN_QR",
+            reason = "Ingreso validado mediante QR"
+        )
+    }
+
+    override suspend fun recordManualAttendance(
+        adminEmail: String,
+        reservationId: Long,
+        attendeeEmail: String,
+        reason: String
+    ): Boolean = synchronized(lock) {
+        requireVenueAdmin(adminEmail)
+        val reservation = reservations.firstOrNull { it.id == reservationId }
+            ?: return@synchronized false
+        val email = attendeeEmail.trim().lowercase()
+        if (reason.isBlank() ||
+            reservation.status != ReservationStatus.CONFIRMED ||
+            !reservation.isWithinAttendanceWindow(clock.millis()) ||
+            !isExpectedAttendee(reservation, email) ||
+            attendanceRecords.containsKey(reservationId to email)
+        ) {
+            return@synchronized false
+        }
+        recordAttendance(
+            reservation,
+            email,
+            adminEmail,
+            AttendanceStatus.PRESENT,
+            AttendanceMethod.MANUAL,
+            "CHECK_IN_MANUAL",
+            reason.trim()
+        )
+    }
+
+    override suspend fun correctAttendance(
+        adminEmail: String,
+        reservationId: Long,
+        attendeeEmail: String,
+        status: AttendanceStatus,
+        reason: String
+    ): Boolean = synchronized(lock) {
+        requireVenueAdmin(adminEmail)
+        val reservation = reservations.firstOrNull { it.id == reservationId }
+            ?: return@synchronized false
+        val email = attendeeEmail.trim().lowercase()
+        val key = reservationId to email
+        val previous = attendanceRecords[key] ?: return@synchronized false
+        if (reason.isBlank() ||
+            previous.status == status ||
+            !isExpectedAttendee(reservation, email)
+        ) {
+            return@synchronized false
+        }
+        val now = clock.millis()
+        attendanceRecords[key] = previous.copy(
+            status = status,
+            method = AttendanceMethod.CORRECTION,
+            recordedAtEpochMillis = now,
+            recordedByEmail = adminEmail.trim().lowercase(),
+            reason = reason.trim()
+        )
+        appendAttendanceAudit(
+            reservationId,
+            email,
+            adminEmail,
+            "ATTENDANCE_CORRECTION",
+            previous.status,
+            status,
+            reason.trim()
+        )
+        true
+    }
+
+    override suspend fun closeAttendance(adminEmail: String, reservationId: Long): Boolean =
+        synchronized(lock) {
+            requireVenueAdmin(adminEmail)
+            val reservation = reservations.firstOrNull { it.id == reservationId }
+                ?: return@synchronized false
+            closeReservationAttendance(reservation, adminEmail)
+        }
+
+    override suspend fun closeWorkshopAttendance(adminEmail: String, sessionId: Long): Boolean =
+        synchronized(lock) {
+            requireVenueAdmin(adminEmail)
+            val session = workshopSessions.firstOrNull { it.id == sessionId }
+                ?: return@synchronized false
+            if (session.status == WorkshopSessionStatus.CANCELLED ||
+                session.activityEndEpochMillis() > clock.millis()
+            ) {
+                return@synchronized false
+            }
+            val enrollments = reservations.filter {
+                it.workshopSessionId == sessionId &&
+                    it.status == ReservationStatus.CONFIRMED
+            }
+            enrollments.forEach { closeReservationAttendance(it, adminEmail) }
+            true
+        }
+
+    override suspend fun cancelReservationByAdmin(
+        adminEmail: String,
+        reservationId: Long,
+        reason: String
+    ): Boolean = synchronized(lock) {
+        requireVenueAdmin(adminEmail)
+        val index = reservations.indexOfFirst { it.id == reservationId }
+        if (index < 0 || reason.isBlank()) return@synchronized false
+        val reservation = reservations[index]
+        if (reservation.status !in ACTIVE_RESERVATION_STATUSES ||
+            reservation.activityStartEpochMillis() <= clock.millis()
+        ) {
+            return@synchronized false
+        }
+        reservations[index] = reservation.copy(
+            status = ReservationStatus.CANCELLED,
+            passToken = null,
+            cancellationReason = reason.trim(),
+            cancelledByEmail = adminEmail.trim().lowercase(),
+            cancelledAtEpochMillis = clock.millis(),
+            cancellationLate = false
+        )
+        cancelLinkedGame(reservation.id)
+        true
+    }
+
+    override suspend fun cancelWorkshopSessionByAdmin(
+        adminEmail: String,
+        sessionId: Long,
+        reason: String
+    ): Boolean = synchronized(lock) {
+        requireVenueAdmin(adminEmail)
+        val sessionIndex = workshopSessions.indexOfFirst { it.id == sessionId }
+        if (sessionIndex < 0 || reason.isBlank()) return@synchronized false
+        val session = workshopSessions[sessionIndex]
+        if (session.status == WorkshopSessionStatus.CANCELLED ||
+            session.activityStartEpochMillis() <= clock.millis()
+        ) {
+            return@synchronized false
+        }
+        val normalizedAdmin = adminEmail.trim().lowercase()
+        val now = clock.millis()
+        workshopSessions[sessionIndex] = session.copy(
+            status = WorkshopSessionStatus.CANCELLED,
+            cancellationReason = reason.trim(),
+            cancelledByEmail = normalizedAdmin,
+            cancelledAtEpochMillis = now
+        )
+        reservations.indices
+            .filter { reservations[it].workshopSessionId == sessionId }
+            .forEach { index ->
+                val reservation = reservations[index]
+                if (reservation.status in ACTIVE_RESERVATION_STATUSES) {
+                    reservations[index] = reservation.copy(
+                        status = ReservationStatus.CANCELLED,
+                        passToken = null,
+                        cancellationReason = reason.trim(),
+                        cancelledByEmail = normalizedAdmin,
+                        cancelledAtEpochMillis = now,
+                        cancellationLate = false
+                    )
+                }
+            }
+        true
+    }
+
     override suspend fun requestReservation(
         request: ReservationRequest,
         ownerEmail: String
@@ -462,7 +723,9 @@ class InMemorySportConnectRepository(
             reservations[index] = reservation.copy(
                 status = ReservationStatus.CANCELLED,
                 passToken = null,
-                cancellationLate = now > activityStart - CANCELLATION_WINDOW_MILLIS
+                cancellationLate = now > activityStart - CANCELLATION_WINDOW_MILLIS,
+                cancelledByEmail = reservation.ownerEmail,
+                cancelledAtEpochMillis = now
             )
             communityGames.firstOrNull { it.game.reservationId == reservation.id }?.let { stored ->
                 stored.game = stored.game.copy(
@@ -504,6 +767,130 @@ class InMemorySportConnectRepository(
             passToken = if (approved) UUID.randomUUID().toString() else null
         )
         true
+    }
+
+    private fun recordAttendance(
+        reservation: Reservation,
+        attendeeEmail: String,
+        adminEmail: String,
+        status: AttendanceStatus,
+        method: AttendanceMethod,
+        action: String,
+        reason: String
+    ): Boolean {
+        val key = reservation.id to attendeeEmail
+        if (attendanceRecords.containsKey(key) ||
+            accounts[attendeeEmail]?.profile == null
+        ) {
+            return false
+        }
+        val now = clock.millis()
+        val normalizedAdmin = adminEmail.trim().lowercase()
+        attendanceRecords[key] = StoredAttendance(
+            status = status,
+            method = method,
+            recordedAtEpochMillis = now,
+            recordedByEmail = normalizedAdmin,
+            reason = reason
+        )
+        appendAttendanceAudit(
+            reservation.id,
+            attendeeEmail,
+            normalizedAdmin,
+            action,
+            null,
+            status,
+            reason
+        )
+        return true
+    }
+
+    private fun appendAttendanceAudit(
+        reservationId: Long,
+        attendeeEmail: String,
+        adminEmail: String,
+        action: String,
+        previousStatus: AttendanceStatus?,
+        newStatus: AttendanceStatus,
+        reason: String
+    ) {
+        attendanceAudit += AttendanceAuditEntry(
+            id = nextAttendanceAuditId++,
+            reservationId = reservationId,
+            attendeeEmail = attendeeEmail,
+            actorEmail = adminEmail.trim().lowercase(),
+            action = action,
+            previousStatus = previousStatus,
+            newStatus = newStatus,
+            reason = reason,
+            createdAtEpochMillis = clock.millis()
+        )
+    }
+
+    private fun closeReservationAttendance(
+        reservation: Reservation,
+        adminEmail: String
+    ): Boolean {
+        if (reservation.status != ReservationStatus.CONFIRMED ||
+            reservation.activityEndEpochMillis() > clock.millis()
+        ) {
+            return false
+        }
+        expectedAttendeeEmails(reservation).forEach { email ->
+            if (!attendanceRecords.containsKey(reservation.id to email)) {
+                recordAttendance(
+                    reservation = reservation,
+                    attendeeEmail = email,
+                    adminEmail = adminEmail,
+                    status = AttendanceStatus.ABSENT,
+                    method = AttendanceMethod.ACTIVITY_CLOSED,
+                    action = "ACTIVITY_CLOSED",
+                    reason = "Inasistencia confirmada al cierre de la actividad"
+                )
+            }
+        }
+        return true
+    }
+
+    private fun expectedAttendeeEmails(reservation: Reservation): List<String> {
+        val attendees = linkedSetOf(reservation.ownerEmail)
+        if (reservation.activityType == ActivityType.COURT) {
+            communityGames.firstOrNull { it.game.reservationId == reservation.id }
+                ?.membershipStatuses
+                ?.filterValues { it == GameMembershipStatus.JOINED }
+                ?.keys
+                ?.let(attendees::addAll)
+        }
+        return attendees.toList()
+    }
+
+    private fun isExpectedAttendee(reservation: Reservation, attendeeEmail: String): Boolean {
+        if (reservation.activityType == ActivityType.WORKSHOP) {
+            return reservation.ownerEmail == attendeeEmail &&
+                reservation.workshopSessionId?.let { sessionId ->
+                    workshopSessions.firstOrNull { it.id == sessionId }?.status !=
+                        WorkshopSessionStatus.CANCELLED
+                } == true
+        }
+        if (reservation.ownerEmail == attendeeEmail) return true
+        return communityGames.firstOrNull {
+            it.game.reservationId == reservation.id &&
+                it.game.status != CommunityGameStatus.CANCELLED
+        }?.membershipStatuses?.get(attendeeEmail) == GameMembershipStatus.JOINED
+    }
+
+    private fun cancelLinkedGame(reservationId: Long) {
+        communityGames.firstOrNull { it.game.reservationId == reservationId }?.let { stored ->
+            stored.game = stored.game.copy(
+                status = CommunityGameStatus.CANCELLED,
+                participants = emptyList()
+            )
+            stored.membershipStatuses.keys.toList().forEach { email ->
+                if (stored.membershipStatuses[email] == GameMembershipStatus.JOINED) {
+                    stored.membershipStatuses[email] = GameMembershipStatus.CANCELLED
+                }
+            }
+        }
     }
 
     private fun expireReservations(nowEpochMillis: Long) {
@@ -616,6 +1003,14 @@ class InMemorySportConnectRepository(
             if (accountExists) recoveryRequests += request
         }
     }
+
+    private data class StoredAttendance(
+        val status: AttendanceStatus,
+        val method: AttendanceMethod,
+        val recordedAtEpochMillis: Long,
+        val recordedByEmail: String,
+        val reason: String
+    )
 
     private data class StoredAccount(
         val password: String,
@@ -772,3 +1167,23 @@ private const val RECEIPT_WINDOW_MILLIS = 30 * 60 * 1000L
 private const val REVIEW_WINDOW_MILLIS = 2 * 60 * 60 * 1000L
 private const val CANCELLATION_WINDOW_MILLIS = 2 * 60 * 60 * 1000L
 private val SPORTCONNECT_ZONE: ZoneId = ZoneId.of("America/Lima")
+
+private fun Reservation.activityEndEpochMillis(): Long =
+    date.atStartOfDay()
+        .plusMinutes(endMinutes.toLong())
+        .atZone(SPORTCONNECT_ZONE)
+        .toInstant()
+        .toEpochMilli()
+
+private fun Reservation.isWithinAttendanceWindow(nowEpochMillis: Long): Boolean =
+    nowEpochMillis >= activityStartEpochMillis() - ATTENDANCE_EARLY_WINDOW_MILLIS &&
+        nowEpochMillis <= activityEndEpochMillis()
+
+private fun WorkshopSession.activityEndEpochMillis(): Long =
+    date.atStartOfDay()
+        .plusMinutes(endMinutes.toLong())
+        .atZone(SPORTCONNECT_ZONE)
+        .toInstant()
+        .toEpochMilli()
+
+private const val ATTENDANCE_EARLY_WINDOW_MILLIS = 2 * 60 * 60 * 1000L

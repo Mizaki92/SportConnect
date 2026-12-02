@@ -66,7 +66,10 @@ data class ReservationEntity(
     @ColumnInfo(defaultValue = "0") val cancellationLate: Boolean = false,
     @ColumnInfo(defaultValue = "'COURT'") val activityType: String = "COURT",
     @ColumnInfo(defaultValue = "''") val activityName: String = "",
-    val workshopSessionId: Long? = null
+    val workshopSessionId: Long? = null,
+    val cancellationReason: String? = null,
+    val cancelledByEmail: String? = null,
+    val cancelledAtEpochMillis: Long? = null
 )
 
 @Entity(tableName = "workshops")
@@ -111,7 +114,63 @@ data class WorkshopSessionEntity(
     val startMinutes: Int,
     val endMinutes: Int,
     val capacity: Int,
-    val status: String
+    val status: String,
+    val cancellationReason: String? = null,
+    val cancelledByEmail: String? = null,
+    val cancelledAtEpochMillis: Long? = null
+)
+
+@Entity(
+    tableName = "attendance_records",
+    primaryKeys = ["reservationId", "attendeeEmail"],
+    foreignKeys = [
+        ForeignKey(
+            entity = ReservationEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["reservationId"],
+            onDelete = ForeignKey.CASCADE
+        ),
+        ForeignKey(
+            entity = AccountEntity::class,
+            parentColumns = ["email"],
+            childColumns = ["attendeeEmail"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index("attendeeEmail")]
+)
+data class AttendanceRecordEntity(
+    val reservationId: Long,
+    val attendeeEmail: String,
+    val status: String,
+    val method: String,
+    val recordedAtEpochMillis: Long,
+    val recordedByEmail: String,
+    val reason: String
+)
+
+@Entity(
+    tableName = "attendance_audit",
+    foreignKeys = [
+        ForeignKey(
+            entity = ReservationEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["reservationId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index("reservationId"), Index("attendeeEmail"), Index("createdAtEpochMillis")]
+)
+data class AttendanceAuditEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val reservationId: Long,
+    val attendeeEmail: String,
+    val actorEmail: String,
+    val action: String,
+    val previousStatus: String?,
+    val newStatus: String,
+    val reason: String,
+    val createdAtEpochMillis: Long
 )
 
 @Entity(

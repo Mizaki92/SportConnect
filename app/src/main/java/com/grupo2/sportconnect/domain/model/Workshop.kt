@@ -23,7 +23,10 @@ data class WorkshopSession(
     val endMinutes: Int,
     val capacity: Int,
     val enrolledCount: Int,
-    val status: WorkshopSessionStatus
+    val status: WorkshopSessionStatus,
+    val cancellationReason: String? = null,
+    val cancelledByEmail: String? = null,
+    val cancelledAtEpochMillis: Long? = null
 ) {
     val availableSeats: Int
         get() = (capacity - enrolledCount).coerceAtLeast(0)

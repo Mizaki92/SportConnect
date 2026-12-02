@@ -2,6 +2,9 @@ package com.grupo2.sportconnect.data.repository
 
 import com.grupo2.sportconnect.data.remote.SportConnectApiService
 import com.grupo2.sportconnect.domain.model.AthleteRegistration
+import com.grupo2.sportconnect.domain.model.AdminAgendaItem
+import com.grupo2.sportconnect.domain.model.AttendanceAuditEntry
+import com.grupo2.sportconnect.domain.model.AttendanceStatus
 import com.grupo2.sportconnect.domain.model.Court
 import com.grupo2.sportconnect.domain.model.CommunityGame
 import com.grupo2.sportconnect.domain.model.CommunityGameDraft
@@ -16,10 +19,11 @@ import com.grupo2.sportconnect.domain.repository.CourtRepository
 import com.grupo2.sportconnect.domain.repository.CommunityGameRepository
 import com.grupo2.sportconnect.domain.repository.RepositoryException
 import com.grupo2.sportconnect.domain.repository.WorkshopRepository
+import com.grupo2.sportconnect.domain.repository.VenueAdminRepository
 
 class ApiCourtRepository(
     private val apiService: SportConnectApiService
-) : CourtRepository, WorkshopRepository, CommunityGameRepository {
+) : CourtRepository, WorkshopRepository, CommunityGameRepository, VenueAdminRepository {
     override suspend fun getCourts(): List<Court> = apiService.getCourts()
     override suspend fun getReservations(): List<Reservation> = apiService.getReservations()
     override suspend fun getMyReservations(ownerEmail: String): List<Reservation> =
@@ -87,6 +91,55 @@ class ApiCourtRepository(
 
     override suspend fun closeCommunityGame(gameId: Long, organizerEmail: String): Boolean =
         throw RepositoryException("La gestión de partidas requiere soporte del servicio remoto.")
+
+    override suspend fun getAdminAgenda(adminEmail: String): List<AdminAgendaItem> =
+        throw RepositoryException("La agenda administrativa requiere soporte del servicio remoto.")
+
+    override suspend fun getAdminWorkshopSessions(adminEmail: String): List<WorkshopSession> =
+        throw RepositoryException("La agenda de talleres requiere soporte del servicio remoto.")
+
+    override suspend fun getAttendanceAudit(adminEmail: String): List<AttendanceAuditEntry> =
+        throw RepositoryException("El historial de asistencia requiere soporte del servicio remoto.")
+
+    override suspend fun checkInWithPass(adminEmail: String, venue: String, token: String): Boolean =
+        throw RepositoryException("La validación de pases requiere soporte del servicio remoto.")
+
+    override suspend fun recordManualAttendance(
+        adminEmail: String,
+        reservationId: Long,
+        attendeeEmail: String,
+        reason: String
+    ): Boolean =
+        throw RepositoryException("El registro de asistencia requiere soporte del servicio remoto.")
+
+    override suspend fun correctAttendance(
+        adminEmail: String,
+        reservationId: Long,
+        attendeeEmail: String,
+        status: AttendanceStatus,
+        reason: String
+    ): Boolean =
+        throw RepositoryException("La corrección de asistencia requiere soporte del servicio remoto.")
+
+    override suspend fun closeAttendance(adminEmail: String, reservationId: Long): Boolean =
+        throw RepositoryException("El cierre de asistencia requiere soporte del servicio remoto.")
+
+    override suspend fun closeWorkshopAttendance(adminEmail: String, sessionId: Long): Boolean =
+        throw RepositoryException("El cierre de asistencia requiere soporte del servicio remoto.")
+
+    override suspend fun cancelReservationByAdmin(
+        adminEmail: String,
+        reservationId: Long,
+        reason: String
+    ): Boolean =
+        throw RepositoryException("La cancelación administrativa requiere soporte del servicio remoto.")
+
+    override suspend fun cancelWorkshopSessionByAdmin(
+        adminEmail: String,
+        sessionId: Long,
+        reason: String
+    ): Boolean =
+        throw RepositoryException("La cancelación de sesiones requiere soporte del servicio remoto.")
 }
 
 class ApiAuthRepository(

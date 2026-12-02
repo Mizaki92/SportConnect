@@ -22,6 +22,7 @@ SportConnect es una aplicación Android académica que permite:
 - adjuntar un comprobante ficticio y revisar su estado;
 - cancelar una reserva y consultar actividades propias;
 - mostrar un pase QR local para una reserva confirmada;
+- consultar una agenda administrativa, registrar y corregir asistencia y cancelar actividades con motivo;
 - recuperar una cuenta mediante correo o documento;
 - diferenciar reservas pendientes, en revisión, confirmadas, rechazadas, vencidas y canceladas.
 
@@ -46,12 +47,16 @@ El alcance implementado en el repositorio es un prototipo local. La app usa Room
 | Catálogo y gestión básica de sesiones de taller | Implementados localmente; crear, cerrar e inscribirse | `WorkshopCatalogScreen` |
 | Cupos y conflictos de espacio | Validados localmente al crear una sesión e inscribir | repositorios Room y memoria |
 | Busco Equipo y aportes informativos | Publicación desde reserva confirmada, filtros, unión/salida y cierre local | `CommunityGamesScreen` |
+| Agenda y asistencia administrativa | Agenda por sede/fecha, validación de QR desde imagen, asistencia manual, cierres y correcciones auditadas | `VenueAdminScreen`, `VenueAdminRepository` |
+| Cancelación por sede | Cancela reservas o sesiones futuras con motivo, invalida pases y actualiza partidas ligadas | `RoomSportConnectRepository`, `InMemorySportConnectRepository` |
+| Gestión de espacios, bloqueos y restricciones por inasistencia | Pendiente | RF20 y RN12–RN14 todavía no están cubiertos |
 | Interfaz con Jetpack Compose | Implementada | paquetes `ui` y `ui.theme` |
 | Contrato de backend HTTP | Definido, sin cliente concreto | `SportConnectApiService` |
 | Repositorio API | Definido | `ApiCourtRepository` y `ApiAuthRepository` |
-| Persistencia de cuentas, catálogo, reservas, talleres y partidas | Implementada | Room/SQLite |
+| Persistencia de cuentas, catálogo, reservas, talleres, partidas y asistencia | Implementada | Room/SQLite |
 | Servicios externos de autenticación | Pendiente | no hay backend ni proveedor configurado |
-| Gestión completa de sedes, asistencia e historial administrativo | Pendientes | están previstos en la especificación funcional |
+| Asignación de administradores a sedes y gestión de espacios/horarios | Pendientes | el administrador demo ve todas las sedes locales |
+| Restricciones automáticas por inasistencia | Pendientes | los cierres registran ausencias, pero aún no bloquean nuevas reservas o inscripciones |
 
 ## 3. Arquitectura
 
@@ -161,7 +166,7 @@ El cliente HTTP no está implementado. `SportConnectApiService` es una interfaz 
 | UI | Jetpack Compose |
 | Diseño visual | Material 3 |
 | Persistencia local | Room 2.7.2 sobre SQLite |
-| Esquema local | Room versión 5, con migraciones desde versiones 1, 2, 3 y 4 |
+| Esquema local | Room versión 6, con migraciones desde versiones 1 a 5 |
 | Generación de código Room | KSP |
 | Compilación | Gradle Kotlin DSL 9.9.1 |
 | Android Gradle Plugin | 9.5.1 |
@@ -263,9 +268,9 @@ Los estados disponibles son `AVAILABLE`, `OCCUPIED` y `RESERVED`.
 - `CONFIRMED`: reserva confirmada;
 - `REJECTED`: comprobante rechazado con motivo;
 - `EXPIRED`: venció el plazo de comprobante o revisión;
-- `CANCELLED`: cancelada por su titular.
+- `CANCELLED`: cancelada por su titular o por la sede.
 
-Cada reserva guarda titular, fecha de creación, plazos, referencia local del comprobante, motivo de rechazo, token del pase y marca de cancelación tardía. Una cancha gratuita se confirma y recibe un token local; una cancha con tarifa queda pendiente de comprobante. Los estados pendientes, en revisión y confirmados retienen disponibilidad.
+Cada reserva guarda titular, fecha de creación, plazos, referencia local del comprobante, motivo de rechazo, token del pase, marca de cancelación tardía y, si la sede la cancela, actor, fecha y motivo. Una cancha gratuita se confirma y recibe un token local; una cancha con tarifa queda pendiente de comprobante. Los estados pendientes, en revisión y confirmados retienen disponibilidad.
 
 ### 6.4. Registro de atleta
 
@@ -288,13 +293,21 @@ Los resultados pueden ser `CREATED`, `INVALID_DATA` o `ACCOUNT_ALREADY_REGISTERE
 
 ### 6.5. Taller y sesión
 
-`Workshop` contiene nombre, deporte, descripción, nivel, requisitos, instructor e importe por participante. `WorkshopSession` programa el taller en un espacio, fecha y horario, con capacidad y estado (`OPEN`, `CLOSED` o `CANCELLED`). Las inscripciones se guardan como actividades en la tabla de reservas para reutilizar titular, estados, comprobantes, cancelación y pase. Las sesiones gratuitas confirman la inscripción; las pagadas comienzan pendientes de comprobante.
+`Workshop` contiene nombre, deporte, descripción, nivel, requisitos, instructor e importe por participante. `WorkshopSession` programa el taller en un espacio, fecha y horario, con capacidad y estado (`OPEN`, `CLOSED` o `CANCELLED`). Las inscripciones se guardan como actividades en la tabla de reservas para reutilizar titular, estados, comprobantes, cancelación y pase. Las sesiones gratuitas confirman la inscripción; las pagadas comienzan pendientes de comprobante. Una cancelación administrativa conserva actor, fecha y motivo en la sesión y en las inscripciones afectadas.
 
 ### 6.6. Partida de Busco Equipo
 
 `CommunityGame` vincula una convocatoria a una reserva de cancha confirmada. Hereda de esa reserva el espacio y el horario, y almacena nivel, descripción, cantidad de amigos confirmados, plazas abiertas, aporte fijo y estado (`OPEN`, `CLOSED` o `CANCELLED`). Los participantes que se unen desde la app se almacenan aparte, con su estado de membresía. El organizador y los amigos confirmados cuentan junto con las plazas publicadas al validar que no se supere la capacidad de la cancha.
 
 El importe de aporte es solo informativo: no se modifica después de publicar, no se cobran aportes y no se registran deudas.
+
+### 6.7. Asistencia y auditoría administrativa
+
+`AttendanceRecordEntity` guarda una fila por reserva/inscripción y deportista, con estado (`PRESENT` o `ABSENT`), método (`QR`, `MANUAL`, `ACTIVITY_CLOSED` o `CORRECTION`), instante, administrador y motivo. `AttendanceAuditEntity` conserva cada llegada, cierre o corrección para consulta histórica.
+
+Una llegada QR se resuelve localmente por el token asociado a la reserva o inscripción. El pase debe corresponder a la sede seleccionada, seguir confirmado y estar dentro de la ventana local de validación (desde dos horas antes del inicio hasta el fin de la actividad); un registro existente impide reutilizarlo. El lector procesa una imagen seleccionada por el sistema, no usa cámara en vivo ni servidor.
+
+El cierre administrativo después del fin registra como ausentes a los responsables de reservas y a inscritos confirmados en talleres que no tengan llegada. También registra a los jugadores de Busco Equipo identificados en la lista, pero estos registros no activan sanciones individuales. Las correcciones requieren motivo y agregan una fila de auditoría; no borran el evento anterior.
 
 ## 7. Flujos técnicos
 
@@ -359,7 +372,7 @@ Los vencimientos se aplican al consultar o modificar reservas; no hay un proceso
 
 “Mis actividades” lista las reservas de la cuenta autenticada. El titular puede cancelar estados activos antes del inicio; las cancelaciones dentro de las últimas dos horas se registran como tardías y anulan el token local. El pase QR se dibuja desde el token alfanumérico, queda disponible mientras el estado siga confirmado y se muestra en el mismo dispositivo.
 
-El QR de esta demo no valida el ingreso ni evita copias: no hay backend conectado ni lector administrativo.
+La demo valida el QR localmente al seleccionar una imagen en el dispositivo administrativo. Sin backend, otro dispositivo no comparte el estado de uso; no hay lector de cámara en vivo ni validación distribuida.
 
 ### 7.8. Talleres y sesiones
 
@@ -370,9 +383,18 @@ El QR de esta demo no valida el ingreso ni evita copias: no hay backend conectad
 5. El administrador demo puede crear una sesión y cerrar sus inscripciones. Cerrar una sesión no libera el espacio; solo cancelar la sesión deja de ocuparlo.
 6. La creación comprueba solapamientos con reservas y otras sesiones del mismo espacio.
 
-La app no dispone de un flujo administrativo para cancelar sesiones, gestionar talleres como entidades separadas ni consultar una agenda completa del espacio.
+### 7.9. Administración de sede y asistencia
 
-### 7.9. Busco Equipo y aportes
+1. `VenueAdminScreen` carga la agenda, las sesiones y el historial de asistencia para la cuenta administrativa.
+2. Se puede filtrar por sede sembrada y por hoy/todas las fechas; la revisión de comprobantes queda accesible desde el panel.
+3. “Leer QR de imagen” permite elegir una captura/imagen del pase. El repositorio comprueba token, sede seleccionada, estado confirmado, ventana de uso y que no exista una llegada previa.
+4. El administrador puede registrar una llegada individual desde la lista autorizada con motivo. Las correcciones requieren motivo y se guardan en `attendance_audit` con actor e instante.
+5. Después del fin de la actividad, cerrar asistencia marca como ausentes los responsables/inscritos confirmados sin llegada. Jugadores registrados en Busco Equipo también pueden aparecer en la lista, pero sus ausencias no generan sanciones automáticas.
+6. La sede puede cancelar una reserva o sesión futura con motivo. El cambio conserva actor e instante, invalida pases, cancela inscripciones de la sesión y cancela la partida vinculada a la reserva de cancha.
+
+La lectura es desde imágenes del sistema, no desde cámara en vivo. La validación y el estado de pase son locales al dispositivo: sin backend no hay comprobación distribuida ni sincronización entre administradores.
+
+### 7.10. Busco Equipo y aportes
 
 1. Un deportista selecciona una de sus reservas de cancha confirmadas y futuras.
 2. Al publicar define nivel, descripción, amigos ya confirmados, plazas abiertas y aporte fijo por persona.
@@ -384,7 +406,7 @@ La app no dispone de un flujo administrativo para cancelar sesiones, gestionar t
 
 Los aportes se acuerdan y cobran fuera de la app. No hay integración de pagos, chat ni notificaciones.
 
-### 7.10. Recuperación
+### 7.11. Recuperación
 
 El prototipo acepta correo o documento y registra localmente la solicitud si la cuenta existe. No envía correo, no genera enlaces reales ni permite establecer una nueva contraseña.
 
@@ -501,11 +523,12 @@ La verificación local se ejecutó con el JDK completo incluido en Android Studi
 | `ReservationRulesTest` | disponibilidad por cancha/estado, duplicados, vencimiento, comprobante, revisión y cancelación |
 | `WorkshopRulesTest` | cupos, duplicados, liberación de plazas, pago y autorización |
 | `CommunityGameRulesTest` | titularidad de publicación, capacidad, duplicados, salida, cierre y cancelación vinculada |
+| `VenueAdministrationRulesTest` | autorización administrativa, QR de un solo uso, lista/asistencia manual, cierre, corrección auditada y cancelaciones |
 | `ExploreScreenTest` | búsqueda, filtros por deporte y filtros por día |
 | `LocalPasswordHasherTest` | sal única y verificación de contraseña local |
 | `ExampleUnitTest` | prueba básica del módulo |
 
-`RoomSportConnectRepositoryTest` es una prueba instrumentada para verificar la siembra inicial, persistencia entre instancias, titular de reserva, roles demo, talleres, partidas, membresías y reglas Room de cupos y cancelación vinculada. Requiere ejecutarse en un emulador o dispositivo.
+`RoomSportConnectRepositoryTest` es una prueba instrumentada para verificar la siembra inicial, persistencia entre instancias, titular de reserva, roles demo, talleres, partidas, membresías, validación de QR y cancelación administrativa. Requiere ejecutarse en un emulador o dispositivo.
 
 Las reglas de reserva verifican especialmente:
 
@@ -525,6 +548,8 @@ Se recomienda incorporar pruebas para:
 - dobles solicitudes concurrentes en Room para la última disponibilidad;
 - altas concurrentes a la última plaza de una partida;
 - revisión, vencimiento y cancelación de reservas;
+- cierre y corrección de asistencia en Room;
+- migración Room 5→6 sobre una base existente;
 - migración Room 4→5 sobre una base existente;
 - autenticación y autorización;
 - pruebas de pantalla en API mínima y objetivo;
@@ -537,13 +562,16 @@ Se recomienda incorporar pruebas para:
 - la revisión de comprobantes solo está disponible para la cuenta administrativa precargada; no existe administración de sedes;
 - los talleres y sus inscripciones locales no cuentan con API ni sincronización entre dispositivos;
 - Busco Equipo y los aportes son locales; no hay pagos, chat, notificaciones ni sincronización entre dispositivos;
-- asistencia, validación de ingreso y restricciones siguen pendientes;
+- la agenda, asistencia local, QR por imagen, cancelaciones administrativas e historial básico están implementados en el dispositivo;
+- el lector no usa cámara en vivo y el consumo de un pase no se sincroniza entre dispositivos;
+- no se aplican todavía las restricciones de siete días por inasistencias repetidas ni su recálculo tras correcciones;
+- no se pueden crear/editar sedes, espacios, franjas ni bloqueos desde la app;
 - no existe backend real;
 - la cuenta de demostración es local y no equivale a autenticación segura entre dispositivos;
 - no se envían correos de recuperación;
 - la URI del comprobante se conserva localmente; el archivo original depende de que Android mantenga accesible su proveedor;
 - el pase QR es una demostración local y no se valida contra una fuente central;
-- no existe un panel administrativo completo para administrar sedes;
+- el panel administrativo no administra asignaciones de sede, espacios, horarios ni bloqueos;
 - no hay notificaciones;
 - no hay pagos reales;
 - no existe control de concurrencia distribuido;
@@ -555,8 +583,9 @@ Estas limitaciones deben presentarse claramente en demostraciones públicas.
 
 La demo se completará primero sin backend:
 
-1. panel administrativo de sedes, agenda, asistencia, cancelaciones e historial;
-2. ampliar pruebas instrumentadas de concurrencia y migraciones Room;
-3. considerar backend/API solo después de disponer de contrato y tiempo.
+1. gestionar espacios, horarios y bloqueos, resolviendo actividades afectadas;
+2. aplicar RN12–RN14 para restricciones por inasistencia y su recálculo;
+3. ampliar pruebas de migración Room 5→6, filtros y recorridos UI;
+4. considerar backend/API solo después de disponer de contrato y tiempo.
 
 Se recomienda usar ViewModels o un equivalente de estado Compose cuando se incorporen operaciones mayores. Un ViewModel permitiría conservar mejor el estado fuera de las propias funciones composables y facilitaría pruebas.

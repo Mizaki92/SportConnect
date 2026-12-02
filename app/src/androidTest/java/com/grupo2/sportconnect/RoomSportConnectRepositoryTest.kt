@@ -10,6 +10,7 @@ import com.grupo2.sportconnect.domain.model.ReservationRequest
 import com.grupo2.sportconnect.domain.model.AthleteRegistration
 import com.grupo2.sportconnect.domain.model.CommunityGameDraft
 import com.grupo2.sportconnect.domain.model.CommunityGameStatus
+import com.grupo2.sportconnect.domain.model.AttendanceStatus
 import com.grupo2.sportconnect.domain.model.GameMembershipStatus
 import com.grupo2.sportconnect.domain.model.SportLevel
 import com.grupo2.sportconnect.domain.model.SportProfile
@@ -18,6 +19,7 @@ import com.grupo2.sportconnect.domain.model.WorkshopSessionDraft
 import java.time.Clock
 import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
 import java.time.ZoneOffset
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -255,5 +257,117 @@ class RoomSportConnectRepositoryTest {
         assertEquals(CommunityGameStatus.CANCELLED, cancelledGame.status)
         assertEquals(GameMembershipStatus.CANCELLED, cancelledGame.membershipStatus)
         assertTrue(repository.getOpenCommunityGames().isEmpty())
+    }
+
+    @Test
+    fun qrCheckInValidatesVenueAndPersistsAttendanceOnce() = runBlocking {
+        val clock = MutableClock(Instant.parse("2030-04-07T12:00:00Z"))
+        val repository = RoomSportConnectRepository(database, clock = clock)
+        val court = repository.getCourts().single { it.hourlyPricePEN == 0 }
+        val date = LocalDate.of(2030, 4, 20)
+        val slot = court.scheduleByDay.getValue("Hoy").first()
+        assertTrue(
+            repository.requestReservation(
+                ReservationRequest(court, "Hoy", date, slot),
+                InMemorySportConnectRepository.DEMO_EMAIL
+            )
+        )
+        val reservation = repository.getMyReservations(
+            InMemorySportConnectRepository.DEMO_EMAIL
+        ).single()
+        val start = date.atStartOfDay()
+            .plusMinutes(slot.startMinutes.toLong())
+            .atZone(ZoneId.of("America/Lima"))
+            .toInstant()
+        clock.set(start.plusSeconds(5 * 60L))
+
+        assertFalse(
+            repository.checkInWithPass(
+                InMemorySportConnectRepository.DEMO_ADMIN_EMAIL,
+                "Otra sede",
+                reservation.passToken.orEmpty()
+            )
+        )
+        assertTrue(
+            repository.checkInWithPass(
+                InMemorySportConnectRepository.DEMO_ADMIN_EMAIL,
+                court.venue,
+                reservation.passToken.orEmpty()
+            )
+        )
+        assertFalse(
+            repository.checkInWithPass(
+                InMemorySportConnectRepository.DEMO_ADMIN_EMAIL,
+                court.venue,
+                reservation.passToken.orEmpty()
+            )
+        )
+        val attendee = repository.getAdminAgenda(
+            InMemorySportConnectRepository.DEMO_ADMIN_EMAIL
+        ).single().attendees.single()
+        assertEquals(AttendanceStatus.PRESENT, attendee.attendanceStatus)
+        assertEquals(
+            "CHECK_IN_QR",
+            repository.getAttendanceAudit(InMemorySportConnectRepository.DEMO_ADMIN_EMAIL)
+                .single().action
+        )
+    }
+
+    @Test
+    fun adminCancellationPersistsReasonAndInvalidatesLinkedPasses() = runBlocking {
+        val clock = MutableClock(Instant.parse("2030-04-07T12:00:00Z"))
+        val repository = RoomSportConnectRepository(database, clock = clock)
+        val court = repository.getCourts().single { it.hourlyPricePEN == 0 }
+        val date = LocalDate.of(2030, 4, 20)
+        val slot = court.scheduleByDay.getValue("Hoy").first()
+        assertTrue(
+            repository.requestReservation(
+                ReservationRequest(court, "Hoy", date, slot),
+                InMemorySportConnectRepository.DEMO_EMAIL
+            )
+        )
+        val reservation = repository.getMyReservations(
+            InMemorySportConnectRepository.DEMO_EMAIL
+        ).single()
+        assertTrue(
+            repository.createCommunityGame(
+                CommunityGameDraft(
+                    reservationId = reservation.id,
+                    level = "Inicial",
+                    description = "Cancelación administrativa instrumentada.",
+                    confirmedFriends = 0,
+                    openSlots = 1,
+                    contributionPEN = 0
+                ),
+                InMemorySportConnectRepository.DEMO_EMAIL
+            )
+        )
+
+        assertTrue(
+            repository.cancelReservationByAdmin(
+                InMemorySportConnectRepository.DEMO_ADMIN_EMAIL,
+                reservation.id,
+                "Cierre por mantenimiento"
+            )
+        )
+        val cancelled = repository.getMyReservations(
+            InMemorySportConnectRepository.DEMO_EMAIL
+        ).single()
+        assertEquals("Cierre por mantenimiento", cancelled.cancellationReason)
+        assertEquals(null, cancelled.passToken)
+        assertEquals(
+            CommunityGameStatus.CANCELLED,
+            repository.getMyCommunityGames(InMemorySportConnectRepository.DEMO_EMAIL)
+                .single().status
+        )
+    }
+
+    private class MutableClock(private var current: Instant) : Clock() {
+        override fun getZone(): ZoneId = ZoneOffset.UTC
+        override fun withZone(zone: ZoneId): Clock = this
+        override fun instant(): Instant = current
+        fun set(value: Instant) {
+            current = value
+        }
     }
 }

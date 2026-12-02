@@ -81,6 +81,7 @@ fun ExploreScreen(
     onProfileClick: () -> Unit = onLoginClick,
     onMyActivitiesClick: () -> Unit = {},
     onAdminReviewClick: () -> Unit = {},
+    onAdminDashboardClick: () -> Unit = {},
     onWorkshopsClick: () -> Unit = {},
     onCommunityGamesClick: () -> Unit = {}
 ) {
@@ -182,8 +183,17 @@ fun ExploreScreen(
                                 Text("Mis actividades")
                             }
                             if (currentUser.role == UserRole.VENUE_ADMIN) {
-                                OutlinedButton(onClick = onAdminReviewClick) {
-                                    Text("Revisar comprobantes")
+                                OutlinedButton(
+                                    onClick = onAdminDashboardClick,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Administración")
+                                }
+                                OutlinedButton(
+                                    onClick = onAdminReviewClick,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Comprobantes")
                                 }
                             }
                         }

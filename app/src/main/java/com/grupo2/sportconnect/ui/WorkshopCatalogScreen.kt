@@ -249,6 +249,9 @@ private fun WorkshopSessionCard(
                 else "${formatPEN(session.workshop.pricePEN)} por participante"
             )
             Text("Estado: ${session.status.label}")
+            session.cancellationReason?.let {
+                Text("Motivo de cancelación de la sede: $it", color = MaterialTheme.colorScheme.error)
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 when {
                     isEnrolled -> Text("Ya estás inscrito")

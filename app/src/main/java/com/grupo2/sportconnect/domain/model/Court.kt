@@ -81,7 +81,10 @@ data class Reservation(
     val cancellationLate: Boolean = false,
     val activityType: ActivityType = ActivityType.COURT,
     val activityName: String = courtName,
-    val workshopSessionId: Long? = null
+    val workshopSessionId: Long? = null,
+    val cancellationReason: String? = null,
+    val cancelledByEmail: String? = null,
+    val cancelledAtEpochMillis: Long? = null
 ) {
     fun activityStartEpochMillis(): Long =
         date.atStartOfDay()

@@ -202,6 +202,9 @@ internal fun MyActivitiesScreen(
                 reservation.reviewReason?.let {
                     Text("Motivo de rechazo: $it", color = MaterialTheme.colorScheme.error)
                 }
+                reservation.cancellationReason?.let {
+                    Text("Motivo de cancelación de la sede: $it", color = MaterialTheme.colorScheme.error)
+                }
                 if (reservation.cancellationLate) {
                     Text(
                         "Cancelación dentro de las últimas 2 horas.",

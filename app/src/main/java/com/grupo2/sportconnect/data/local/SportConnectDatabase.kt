@@ -14,13 +14,15 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ReservationEntity::class,
         WorkshopEntity::class,
         WorkshopSessionEntity::class,
+        AttendanceRecordEntity::class,
+        AttendanceAuditEntity::class,
         CommunityGameEntity::class,
         CommunityGameParticipantEntity::class,
         AccountEntity::class,
         AccountSportEntity::class,
         RecoveryRequestEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class SportConnectDatabase : RoomDatabase() {
@@ -36,7 +38,13 @@ abstract class SportConnectDatabase : RoomDatabase() {
                     context.applicationContext,
                     SportConnectDatabase::class.java,
                     "sportconnect-local.db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                ).addMigrations(
+                    MIGRATION_1_2,
+                    MIGRATION_2_3,
+                    MIGRATION_3_4,
+                    MIGRATION_4_5,
+                    MIGRATION_5_6
+                )
                     .build().also { instance = it }
             }
 
@@ -181,6 +189,64 @@ abstract class SportConnectDatabase : RoomDatabase() {
                 )
                 db.execSQL(
                     "CREATE INDEX IF NOT EXISTS index_community_game_participants_gameId_status ON community_game_participants(gameId, status)"
+                )
+            }
+        }
+
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE reservations ADD COLUMN cancellationReason TEXT")
+                db.execSQL("ALTER TABLE reservations ADD COLUMN cancelledByEmail TEXT")
+                db.execSQL("ALTER TABLE reservations ADD COLUMN cancelledAtEpochMillis INTEGER")
+                db.execSQL("ALTER TABLE workshop_sessions ADD COLUMN cancellationReason TEXT")
+                db.execSQL("ALTER TABLE workshop_sessions ADD COLUMN cancelledByEmail TEXT")
+                db.execSQL("ALTER TABLE workshop_sessions ADD COLUMN cancelledAtEpochMillis INTEGER")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS attendance_records (
+                        reservationId INTEGER NOT NULL,
+                        attendeeEmail TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        method TEXT NOT NULL,
+                        recordedAtEpochMillis INTEGER NOT NULL,
+                        recordedByEmail TEXT NOT NULL,
+                        reason TEXT NOT NULL,
+                        PRIMARY KEY(reservationId, attendeeEmail),
+                        FOREIGN KEY(reservationId) REFERENCES reservations(id)
+                            ON UPDATE NO ACTION ON DELETE CASCADE,
+                        FOREIGN KEY(attendeeEmail) REFERENCES accounts(email)
+                            ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_attendance_records_attendeeEmail ON attendance_records(attendeeEmail)"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS attendance_audit (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        reservationId INTEGER NOT NULL,
+                        attendeeEmail TEXT NOT NULL,
+                        actorEmail TEXT NOT NULL,
+                        action TEXT NOT NULL,
+                        previousStatus TEXT,
+                        newStatus TEXT NOT NULL,
+                        reason TEXT NOT NULL,
+                        createdAtEpochMillis INTEGER NOT NULL,
+                        FOREIGN KEY(reservationId) REFERENCES reservations(id)
+                            ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_attendance_audit_reservationId ON attendance_audit(reservationId)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_attendance_audit_attendeeEmail ON attendance_audit(attendeeEmail)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_attendance_audit_createdAtEpochMillis ON attendance_audit(createdAtEpochMillis)"
                 )
             }
         }

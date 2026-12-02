@@ -4,6 +4,8 @@ import androidx.room.withTransaction
 import com.grupo2.sportconnect.data.local.AccountEntity
 import com.grupo2.sportconnect.data.local.AccountSportEntity
 import com.grupo2.sportconnect.data.local.AccountWithSports
+import com.grupo2.sportconnect.data.local.AttendanceAuditEntity
+import com.grupo2.sportconnect.data.local.AttendanceRecordEntity
 import com.grupo2.sportconnect.data.local.CourtEntity
 import com.grupo2.sportconnect.data.local.CourtSlotEntity
 import com.grupo2.sportconnect.data.local.CommunityGameEntity
@@ -18,7 +20,12 @@ import com.grupo2.sportconnect.data.local.WorkshopSessionWithWorkshop
 import com.grupo2.sportconnect.data.security.LocalPasswordHasher
 import com.grupo2.sportconnect.data.security.PasswordDigest
 import com.grupo2.sportconnect.domain.model.AthleteRegistration
+import com.grupo2.sportconnect.domain.model.AdminAgendaItem
+import com.grupo2.sportconnect.domain.model.AdminAttendee
 import com.grupo2.sportconnect.domain.model.ActivityType
+import com.grupo2.sportconnect.domain.model.AttendanceAuditEntry
+import com.grupo2.sportconnect.domain.model.AttendanceMethod
+import com.grupo2.sportconnect.domain.model.AttendanceStatus
 import com.grupo2.sportconnect.domain.model.Court
 import com.grupo2.sportconnect.domain.model.CommunityGame
 import com.grupo2.sportconnect.domain.model.CommunityGameDraft
@@ -47,6 +54,7 @@ import com.grupo2.sportconnect.domain.repository.AuthRepository
 import com.grupo2.sportconnect.domain.repository.CourtRepository
 import com.grupo2.sportconnect.domain.repository.CommunityGameRepository
 import com.grupo2.sportconnect.domain.repository.RepositoryException
+import com.grupo2.sportconnect.domain.repository.VenueAdminRepository
 import com.grupo2.sportconnect.domain.repository.WorkshopRepository
 import com.grupo2.sportconnect.domain.usecase.IsReservationAvailableUseCase
 import kotlinx.coroutines.sync.Mutex
@@ -63,7 +71,8 @@ class RoomSportConnectRepository(
     private val isReservationAvailable: IsReservationAvailableUseCase =
         IsReservationAvailableUseCase(),
     private val clock: Clock = Clock.systemUTC()
-) : CourtRepository, AuthRepository, WorkshopRepository, CommunityGameRepository {
+) : CourtRepository, AuthRepository, WorkshopRepository, CommunityGameRepository,
+    VenueAdminRepository {
     private val dao = database.sportConnectDao()
     private val initializationMutex = Mutex()
     @Volatile
@@ -114,6 +123,297 @@ class RoomSportConnectRepository(
         requireVenueAdmin(adminEmail)
         dao.expireReservations(clock.millis())
         return dao.getPendingReceiptReviews().map { it.toDomain() }
+    }
+
+    override suspend fun getAdminAgenda(adminEmail: String): List<AdminAgendaItem> {
+        initializeIfNeeded()
+        requireVenueAdmin(adminEmail)
+        dao.expireReservations(clock.millis())
+        return dao.getReservations().map { reservation ->
+            val court = dao.getCourt(reservation.courtName)
+                ?: throw RepositoryException("No se encontró el espacio de la actividad.")
+            val attendeeRoles = linkedMapOf(
+                reservation.ownerEmail to if (reservation.activityType == ActivityType.COURT.name) {
+                    "Responsable"
+                } else {
+                    "Inscrito"
+                }
+            )
+            if (reservation.activityType == ActivityType.COURT.name) {
+                dao.getCommunityGameForReservation(reservation.id)?.let { game ->
+                    dao.getCommunityGameParticipants(game.id).forEach { participant ->
+                        attendeeRoles.putIfAbsent(
+                            participant.participant.email,
+                            "Jugador de Busco Equipo"
+                        )
+                    }
+                }
+            }
+            val attendance = dao.getAttendanceForReservation(reservation.id)
+                .associateBy(AttendanceRecordEntity::attendeeEmail)
+            val attendees = attendeeRoles.map { (email, roleLabel) ->
+                val account = dao.getAccountByEmail(email)
+                    ?: throw RepositoryException("No se encontró la cuenta de un asistente.")
+                val record = attendance[email]
+                AdminAttendee(
+                    email = email,
+                    displayName = listOf(account.firstName, account.lastName)
+                        .filter(String::isNotBlank)
+                        .joinToString(" ")
+                        .ifBlank { account.email },
+                    roleLabel = roleLabel,
+                    attendanceStatus = record?.status?.let(AttendanceStatus::valueOf),
+                    recordedAtEpochMillis = record?.recordedAtEpochMillis
+                )
+            }
+            AdminAgendaItem(
+                reservation = reservation.toDomain(),
+                venue = court.venue,
+                sport = court.sport,
+                attendees = attendees,
+                workshopSessionStatus = reservation.workshopSessionId?.let { sessionId ->
+                    dao.getWorkshopSession(sessionId)?.session?.status
+                        ?.let(WorkshopSessionStatus::valueOf)
+                }
+            )
+        }
+    }
+
+    override suspend fun getAdminWorkshopSessions(adminEmail: String): List<WorkshopSession> {
+        initializeIfNeeded()
+        requireVenueAdmin(adminEmail)
+        dao.expireReservations(clock.millis())
+        return dao.getWorkshopSessions().map { row ->
+            row.toDomain(dao.getActiveEnrollmentCount(row.session.id))
+        }
+    }
+
+    override suspend fun getAttendanceAudit(adminEmail: String): List<AttendanceAuditEntry> {
+        initializeIfNeeded()
+        requireVenueAdmin(adminEmail)
+        return dao.getAttendanceAudit().map { entry ->
+            AttendanceAuditEntry(
+                id = entry.id,
+                reservationId = entry.reservationId,
+                attendeeEmail = entry.attendeeEmail,
+                actorEmail = entry.actorEmail,
+                action = entry.action,
+                previousStatus = entry.previousStatus?.let(AttendanceStatus::valueOf),
+                newStatus = AttendanceStatus.valueOf(entry.newStatus),
+                reason = entry.reason,
+                createdAtEpochMillis = entry.createdAtEpochMillis
+            )
+        }
+    }
+
+    override suspend fun checkInWithPass(
+        adminEmail: String,
+        venue: String,
+        token: String
+    ): Boolean {
+        initializeIfNeeded()
+        requireVenueAdmin(adminEmail)
+        return database.withTransaction {
+            val reservation = dao.getReservationByPassToken(token.trim())
+                ?: return@withTransaction false
+            val court = dao.getCourt(reservation.courtName)
+                ?: return@withTransaction false
+            val now = clock.millis()
+            val domainReservation = reservation.toDomain()
+            if (court.venue != venue.trim() ||
+                reservation.status != ReservationStatus.CONFIRMED.name ||
+                !domainReservation.isWithinAttendanceWindow(now) ||
+                !isExpectedAttendee(reservation, reservation.ownerEmail)
+            ) {
+                return@withTransaction false
+            }
+            addAttendanceRecord(
+                reservation = reservation,
+                attendeeEmail = reservation.ownerEmail,
+                adminEmail = adminEmail,
+                status = AttendanceStatus.PRESENT,
+                method = AttendanceMethod.QR,
+                action = "CHECK_IN_QR",
+                reason = "Ingreso validado mediante QR"
+            )
+        }
+    }
+
+    override suspend fun recordManualAttendance(
+        adminEmail: String,
+        reservationId: Long,
+        attendeeEmail: String,
+        reason: String
+    ): Boolean {
+        initializeIfNeeded()
+        requireVenueAdmin(adminEmail)
+        return database.withTransaction {
+            val reservation = dao.getReservation(reservationId)
+                ?: return@withTransaction false
+            val email = attendeeEmail.trim().lowercase()
+            val now = clock.millis()
+            if (reason.isBlank() ||
+                reservation.status != ReservationStatus.CONFIRMED.name ||
+                !reservation.toDomain().isWithinAttendanceWindow(now) ||
+                !isExpectedAttendee(reservation, email) ||
+                dao.getAttendance(reservationId, email) != null
+            ) {
+                return@withTransaction false
+            }
+            addAttendanceRecord(
+                reservation,
+                email,
+                adminEmail,
+                AttendanceStatus.PRESENT,
+                AttendanceMethod.MANUAL,
+                "CHECK_IN_MANUAL",
+                reason.trim()
+            )
+        }
+    }
+
+    override suspend fun correctAttendance(
+        adminEmail: String,
+        reservationId: Long,
+        attendeeEmail: String,
+        status: AttendanceStatus,
+        reason: String
+    ): Boolean {
+        initializeIfNeeded()
+        requireVenueAdmin(adminEmail)
+        return database.withTransaction {
+            val previous = dao.getAttendance(reservationId, attendeeEmail.trim().lowercase())
+                ?: return@withTransaction false
+            if (reason.isBlank() || previous.status == status.name) {
+                return@withTransaction false
+            }
+            val now = clock.millis()
+            dao.updateAttendance(
+                previous.copy(
+                    status = status.name,
+                    method = AttendanceMethod.CORRECTION.name,
+                    recordedAtEpochMillis = now,
+                    recordedByEmail = adminEmail.trim().lowercase(),
+                    reason = reason.trim()
+                )
+            )
+            addAttendanceAudit(
+                reservationId = reservationId,
+                attendeeEmail = previous.attendeeEmail,
+                adminEmail = adminEmail,
+                action = "ATTENDANCE_CORRECTION",
+                previousStatus = AttendanceStatus.valueOf(previous.status),
+                newStatus = status,
+                reason = reason.trim()
+            )
+            true
+        }
+    }
+
+    override suspend fun closeAttendance(adminEmail: String, reservationId: Long): Boolean {
+        initializeIfNeeded()
+        requireVenueAdmin(adminEmail)
+        return database.withTransaction {
+            val reservation = dao.getReservation(reservationId)
+                ?: return@withTransaction false
+            closeReservationAttendance(reservation, adminEmail)
+        }
+    }
+
+    override suspend fun closeWorkshopAttendance(adminEmail: String, sessionId: Long): Boolean {
+        initializeIfNeeded()
+        requireVenueAdmin(adminEmail)
+        return database.withTransaction {
+            val session = dao.getWorkshopSession(sessionId)?.session
+                ?: return@withTransaction false
+            if (session.status == WorkshopSessionStatus.CANCELLED.name ||
+                session.date.toActivityStartEpochMillis(session.endMinutes) > clock.millis()
+            ) {
+                return@withTransaction false
+            }
+            dao.getActiveWorkshopEnrollments(sessionId)
+                .filter { it.status == ReservationStatus.CONFIRMED.name }
+                .forEach { closeReservationAttendance(it, adminEmail) }
+            true
+        }
+    }
+
+    override suspend fun cancelReservationByAdmin(
+        adminEmail: String,
+        reservationId: Long,
+        reason: String
+    ): Boolean {
+        initializeIfNeeded()
+        requireVenueAdmin(adminEmail)
+        return database.withTransaction {
+            val now = clock.millis()
+            dao.expireReservations(now)
+            val reservation = dao.getReservation(reservationId)
+                ?: return@withTransaction false
+            if (reason.isBlank() ||
+                reservation.status !in ACTIVE_RESERVATION_STATUSES ||
+                reservation.toDomain().activityStartEpochMillis() <= now
+            ) {
+                return@withTransaction false
+            }
+            dao.updateReservation(
+                reservation.copy(
+                    status = ReservationStatus.CANCELLED.name,
+                    passToken = null,
+                    cancellationLate = false,
+                    cancellationReason = reason.trim(),
+                    cancelledByEmail = adminEmail.trim().lowercase(),
+                    cancelledAtEpochMillis = now
+                )
+            )
+            dao.getCommunityGameForReservation(reservationId)?.let { game ->
+                dao.updateCommunityGame(game.copy(status = CommunityGameStatus.CANCELLED.name))
+                dao.cancelCommunityGameParticipants(game.id)
+            }
+            true
+        }
+    }
+
+    override suspend fun cancelWorkshopSessionByAdmin(
+        adminEmail: String,
+        sessionId: Long,
+        reason: String
+    ): Boolean {
+        initializeIfNeeded()
+        requireVenueAdmin(adminEmail)
+        return database.withTransaction {
+            val now = clock.millis()
+            dao.expireReservations(now)
+            val session = dao.getWorkshopSession(sessionId)?.session
+                ?: return@withTransaction false
+            if (reason.isBlank() ||
+                session.status == WorkshopSessionStatus.CANCELLED.name ||
+                session.date.toActivityStartEpochMillis(session.startMinutes) <= now
+            ) {
+                return@withTransaction false
+            }
+            dao.updateWorkshopSession(
+                session.copy(
+                    status = WorkshopSessionStatus.CANCELLED.name,
+                    cancellationReason = reason.trim(),
+                    cancelledByEmail = adminEmail.trim().lowercase(),
+                    cancelledAtEpochMillis = now
+                )
+            )
+            dao.getActiveWorkshopEnrollments(sessionId).forEach { enrollment ->
+                dao.updateReservation(
+                    enrollment.copy(
+                        status = ReservationStatus.CANCELLED.name,
+                        passToken = null,
+                        cancellationLate = false,
+                        cancellationReason = reason.trim(),
+                        cancelledByEmail = adminEmail.trim().lowercase(),
+                        cancelledAtEpochMillis = now
+                    )
+                )
+            }
+            true
+        }
     }
 
     override suspend fun getWorkshopSessions(): List<WorkshopSession> {
@@ -491,7 +791,9 @@ class RoomSportConnectRepository(
                     status = ReservationStatus.CANCELLED.name,
                     passToken = null,
                     cancellationLate = now >
-                        domainReservation.activityStartEpochMillis() - CANCELLATION_WINDOW_MILLIS
+                        domainReservation.activityStartEpochMillis() - CANCELLATION_WINDOW_MILLIS,
+                    cancelledByEmail = normalizedEmail,
+                    cancelledAtEpochMillis = now
                 )
             )
             dao.getCommunityGameForReservation(reservation.id)?.let { game ->
@@ -714,6 +1016,133 @@ class RoomSportConnectRepository(
         }
     }
 
+    private suspend fun addAttendanceRecord(
+        reservation: ReservationEntity,
+        attendeeEmail: String,
+        adminEmail: String,
+        status: AttendanceStatus,
+        method: AttendanceMethod,
+        action: String,
+        reason: String
+    ): Boolean {
+        val normalizedAttendee = attendeeEmail.trim().lowercase()
+        val normalizedAdmin = adminEmail.trim().lowercase()
+        if (dao.getAccountByEmail(normalizedAttendee) == null ||
+            dao.getAttendance(reservation.id, normalizedAttendee) != null
+        ) {
+            return false
+        }
+        val now = clock.millis()
+        dao.insertAttendance(
+            AttendanceRecordEntity(
+                reservationId = reservation.id,
+                attendeeEmail = normalizedAttendee,
+                status = status.name,
+                method = method.name,
+                recordedAtEpochMillis = now,
+                recordedByEmail = normalizedAdmin,
+                reason = reason
+            )
+        )
+        addAttendanceAudit(
+            reservationId = reservation.id,
+            attendeeEmail = normalizedAttendee,
+            adminEmail = normalizedAdmin,
+            action = action,
+            previousStatus = null,
+            newStatus = status,
+            reason = reason
+        )
+        return true
+    }
+
+    private suspend fun addAttendanceAudit(
+        reservationId: Long,
+        attendeeEmail: String,
+        adminEmail: String,
+        action: String,
+        previousStatus: AttendanceStatus?,
+        newStatus: AttendanceStatus,
+        reason: String
+    ) {
+        dao.insertAttendanceAudit(
+            AttendanceAuditEntity(
+                reservationId = reservationId,
+                attendeeEmail = attendeeEmail.trim().lowercase(),
+                actorEmail = adminEmail.trim().lowercase(),
+                action = action,
+                previousStatus = previousStatus?.name,
+                newStatus = newStatus.name,
+                reason = reason,
+                createdAtEpochMillis = clock.millis()
+            )
+        )
+    }
+
+    private suspend fun closeReservationAttendance(
+        reservation: ReservationEntity,
+        adminEmail: String
+    ): Boolean {
+        if (reservation.status != ReservationStatus.CONFIRMED.name ||
+            LocalDate.parse(reservation.date)
+                .toActivityStartEpochMillis(reservation.endMinutes) > clock.millis() ||
+            (reservation.workshopSessionId?.let { sessionId ->
+                dao.getWorkshopSession(sessionId)?.session?.status ==
+                    WorkshopSessionStatus.CANCELLED.name
+            } == true)
+        ) {
+            return false
+        }
+        expectedAttendeeEmails(reservation).forEach { email ->
+            if (dao.getAttendance(reservation.id, email) == null) {
+                addAttendanceRecord(
+                    reservation = reservation,
+                    attendeeEmail = email,
+                    adminEmail = adminEmail,
+                    status = AttendanceStatus.ABSENT,
+                    method = AttendanceMethod.ACTIVITY_CLOSED,
+                    action = "ACTIVITY_CLOSED",
+                    reason = "Inasistencia confirmada al cierre de la actividad"
+                )
+            }
+        }
+        return true
+    }
+
+    private suspend fun expectedAttendeeEmails(
+        reservation: ReservationEntity
+    ): List<String> {
+        val attendees = linkedSetOf(reservation.ownerEmail)
+        if (reservation.activityType == ActivityType.COURT.name) {
+            dao.getCommunityGameForReservation(reservation.id)
+                ?.takeIf { it.status != CommunityGameStatus.CANCELLED.name }
+                ?.let { game ->
+                    dao.getCommunityGameParticipants(game.id)
+                        .forEach { attendees += it.participant.email }
+                }
+        }
+        return attendees.toList()
+    }
+
+    private suspend fun isExpectedAttendee(
+        reservation: ReservationEntity,
+        attendeeEmail: String
+    ): Boolean {
+        if (reservation.activityType == ActivityType.WORKSHOP.name) {
+            return reservation.ownerEmail == attendeeEmail &&
+                reservation.workshopSessionId?.let { sessionId ->
+                    dao.getWorkshopSession(sessionId)?.session?.status !=
+                        WorkshopSessionStatus.CANCELLED.name
+                } == true
+        }
+        if (reservation.ownerEmail == attendeeEmail) return true
+        val game = dao.getCommunityGameForReservation(reservation.id)
+            ?: return false
+        if (game.status == CommunityGameStatus.CANCELLED.name) return false
+        return dao.getCommunityGameMembership(game.id, attendeeEmail)?.status ==
+            GameMembershipStatus.JOINED.name
+    }
+
         private suspend fun CommunityGameWithReservation.toDomain(
             membershipStatus: GameMembershipStatus? = null
         ): CommunityGame {
@@ -812,7 +1241,10 @@ private fun ReservationEntity.toDomain() = Reservation(
     cancellationLate = cancellationLate,
     activityType = ActivityType.valueOf(activityType),
     activityName = activityName.ifBlank { courtName },
-    workshopSessionId = workshopSessionId
+    workshopSessionId = workshopSessionId,
+    cancellationReason = cancellationReason,
+    cancelledByEmail = cancelledByEmail,
+    cancelledAtEpochMillis = cancelledAtEpochMillis
 )
 
 private fun WorkshopSessionWithWorkshop.toDomain(enrolledCount: Int) = WorkshopSession(
@@ -833,7 +1265,10 @@ private fun WorkshopSessionWithWorkshop.toDomain(enrolledCount: Int) = WorkshopS
     endMinutes = session.endMinutes,
     capacity = session.capacity,
     enrolledCount = enrolledCount,
-    status = WorkshopSessionStatus.valueOf(session.status)
+    status = WorkshopSessionStatus.valueOf(session.status),
+    cancellationReason = session.cancellationReason,
+    cancelledByEmail = session.cancelledByEmail,
+    cancelledAtEpochMillis = session.cancelledAtEpochMillis
 )
 
 private fun WorkshopSessionDraft.toWorkshopEntity() = WorkshopEntity(
@@ -866,6 +1301,13 @@ private fun LocalDate.toActivityStartEpochMillis(startMinutes: Int): Long =
         .toInstant()
         .toEpochMilli()
 
+private fun Reservation.isWithinAttendanceWindow(nowEpochMillis: Long): Boolean {
+    val start = activityStartEpochMillis()
+    val end = date.toActivityStartEpochMillis(endMinutes)
+    return nowEpochMillis >= start - ATTENDANCE_EARLY_WINDOW_MILLIS &&
+        nowEpochMillis <= end
+}
+
 private val ACTIVE_RESERVATION_STATUSES = setOf(
     ReservationStatus.PENDING_RECEIPT.name,
     ReservationStatus.IN_REVIEW.name,
@@ -875,4 +1317,5 @@ private val ACTIVE_RESERVATION_STATUSES = setOf(
 private const val RECEIPT_WINDOW_MILLIS = 30 * 60 * 1000L
 private const val REVIEW_WINDOW_MILLIS = 2 * 60 * 60 * 1000L
 private const val CANCELLATION_WINDOW_MILLIS = 2 * 60 * 60 * 1000L
+private const val ATTENDANCE_EARLY_WINDOW_MILLIS = 2 * 60 * 60 * 1000L
 private val SPORTCONNECT_ZONE: ZoneId = ZoneId.of("America/Lima")

@@ -54,6 +54,46 @@ interface SportConnectDao {
     @Query("SELECT * FROM reservations WHERE id = :reservationId LIMIT 1")
     suspend fun getReservation(reservationId: Long): ReservationEntity?
 
+    @Query("SELECT * FROM reservations WHERE passToken = :token LIMIT 1")
+    suspend fun getReservationByPassToken(token: String): ReservationEntity?
+
+    @Query(
+        """
+        SELECT * FROM reservations
+        WHERE workshopSessionId = :sessionId
+          AND status IN ('PENDING_RECEIPT', 'IN_REVIEW', 'CONFIRMED')
+        ORDER BY ownerEmail
+        """
+    )
+    suspend fun getActiveWorkshopEnrollments(sessionId: Long): List<ReservationEntity>
+
+    @Query("SELECT * FROM attendance_records WHERE reservationId = :reservationId")
+    suspend fun getAttendanceForReservation(reservationId: Long): List<AttendanceRecordEntity>
+
+    @Query(
+        """
+        SELECT * FROM attendance_records
+        WHERE reservationId = :reservationId AND attendeeEmail = :attendeeEmail
+        LIMIT 1
+        """
+    )
+    suspend fun getAttendance(
+        reservationId: Long,
+        attendeeEmail: String
+    ): AttendanceRecordEntity?
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAttendance(record: AttendanceRecordEntity)
+
+    @Update
+    suspend fun updateAttendance(record: AttendanceRecordEntity)
+
+    @Insert
+    suspend fun insertAttendanceAudit(entry: AttendanceAuditEntity): Long
+
+    @Query("SELECT * FROM attendance_audit ORDER BY createdAtEpochMillis DESC, id DESC")
+    suspend fun getAttendanceAudit(): List<AttendanceAuditEntity>
+
     @Query("SELECT * FROM community_games WHERE reservationId = :reservationId LIMIT 1")
     suspend fun getCommunityGameForReservation(reservationId: Long): CommunityGameEntity?
 
