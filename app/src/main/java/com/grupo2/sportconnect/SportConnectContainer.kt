@@ -9,6 +9,7 @@ import com.grupo2.sportconnect.data.repository.InMemorySportConnectRepository
 import com.grupo2.sportconnect.data.repository.RoomSportConnectRepository
 import com.grupo2.sportconnect.domain.repository.AuthRepository
 import com.grupo2.sportconnect.domain.repository.CourtRepository
+import com.grupo2.sportconnect.domain.repository.CommunityGameRepository
 import com.grupo2.sportconnect.domain.repository.WorkshopRepository
 import com.grupo2.sportconnect.domain.usecase.GetCourtsUseCase
 import com.grupo2.sportconnect.domain.usecase.GetMyReservationsUseCase
@@ -29,6 +30,12 @@ import com.grupo2.sportconnect.domain.usecase.GetWorkshopSessionsUseCase
 import com.grupo2.sportconnect.domain.usecase.CreateWorkshopSessionUseCase
 import com.grupo2.sportconnect.domain.usecase.EnrollWorkshopSessionUseCase
 import com.grupo2.sportconnect.domain.usecase.CloseWorkshopSessionUseCase
+import com.grupo2.sportconnect.domain.usecase.CloseCommunityGameUseCase
+import com.grupo2.sportconnect.domain.usecase.CreateCommunityGameUseCase
+import com.grupo2.sportconnect.domain.usecase.GetMyCommunityGamesUseCase
+import com.grupo2.sportconnect.domain.usecase.GetOpenCommunityGamesUseCase
+import com.grupo2.sportconnect.domain.usecase.JoinCommunityGameUseCase
+import com.grupo2.sportconnect.domain.usecase.LeaveCommunityGameUseCase
 
 class SportConnectContainer private constructor(
     val demoCredentialsHint: String?,
@@ -50,7 +57,13 @@ class SportConnectContainer private constructor(
     val getWorkshopSessions: GetWorkshopSessionsUseCase,
     val createWorkshopSession: CreateWorkshopSessionUseCase,
     val enrollWorkshopSession: EnrollWorkshopSessionUseCase,
-    val closeWorkshopSession: CloseWorkshopSessionUseCase
+    val closeWorkshopSession: CloseWorkshopSessionUseCase,
+    val getOpenCommunityGames: GetOpenCommunityGamesUseCase,
+    val getMyCommunityGames: GetMyCommunityGamesUseCase,
+    val createCommunityGame: CreateCommunityGameUseCase,
+    val joinCommunityGame: JoinCommunityGameUseCase,
+    val leaveCommunityGame: LeaveCommunityGameUseCase,
+    val closeCommunityGame: CloseCommunityGameUseCase
 ) {
     companion object {
         fun createDemo(context: Context): SportConnectContainer {
@@ -60,6 +73,7 @@ class SportConnectContainer private constructor(
             return create(
                 courtRepository = repository,
                 workshopRepository = repository,
+                communityGameRepository = repository,
                 authRepository = repository,
                 demoCredentialsHint = "Deportista: ${InMemorySportConnectRepository.DEMO_EMAIL} · " +
                     "${InMemorySportConnectRepository.DEMO_PASSWORD}\n" +
@@ -73,6 +87,7 @@ class SportConnectContainer private constructor(
             return create(
                 courtRepository = repository,
                 workshopRepository = repository,
+                communityGameRepository = repository,
                 authRepository = ApiAuthRepository(apiService),
                 demoCredentialsHint = null
             )
@@ -81,6 +96,7 @@ class SportConnectContainer private constructor(
         private fun create(
             courtRepository: CourtRepository,
             workshopRepository: WorkshopRepository,
+            communityGameRepository: CommunityGameRepository,
             authRepository: AuthRepository,
             demoCredentialsHint: String?
         ): SportConnectContainer {
@@ -104,7 +120,13 @@ class SportConnectContainer private constructor(
                 getWorkshopSessions = GetWorkshopSessionsUseCase(workshopRepository),
                 createWorkshopSession = CreateWorkshopSessionUseCase(workshopRepository),
                 enrollWorkshopSession = EnrollWorkshopSessionUseCase(workshopRepository),
-                closeWorkshopSession = CloseWorkshopSessionUseCase(workshopRepository)
+                closeWorkshopSession = CloseWorkshopSessionUseCase(workshopRepository),
+                getOpenCommunityGames = GetOpenCommunityGamesUseCase(communityGameRepository),
+                getMyCommunityGames = GetMyCommunityGamesUseCase(communityGameRepository),
+                createCommunityGame = CreateCommunityGameUseCase(communityGameRepository),
+                joinCommunityGame = JoinCommunityGameUseCase(communityGameRepository),
+                leaveCommunityGame = LeaveCommunityGameUseCase(communityGameRepository),
+                closeCommunityGame = CloseCommunityGameUseCase(communityGameRepository)
             )
         }
     }

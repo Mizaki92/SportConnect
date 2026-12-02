@@ -14,11 +14,13 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ReservationEntity::class,
         WorkshopEntity::class,
         WorkshopSessionEntity::class,
+        CommunityGameEntity::class,
+        CommunityGameParticipantEntity::class,
         AccountEntity::class,
         AccountSportEntity::class,
         RecoveryRequestEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class SportConnectDatabase : RoomDatabase() {
@@ -34,7 +36,7 @@ abstract class SportConnectDatabase : RoomDatabase() {
                     context.applicationContext,
                     SportConnectDatabase::class.java,
                     "sportconnect-local.db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build().also { instance = it }
             }
 
@@ -126,6 +128,59 @@ abstract class SportConnectDatabase : RoomDatabase() {
                 )
                 db.execSQL(
                     "CREATE INDEX IF NOT EXISTS index_workshop_sessions_status ON workshop_sessions(status)"
+                )
+            }
+        }
+
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS community_games (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        reservationId INTEGER NOT NULL,
+                        organizerEmail TEXT NOT NULL,
+                        level TEXT NOT NULL,
+                        description TEXT NOT NULL,
+                        confirmedFriends INTEGER NOT NULL,
+                        openSlots INTEGER NOT NULL,
+                        contributionPEN INTEGER NOT NULL,
+                        status TEXT NOT NULL,
+                        createdAtEpochMillis INTEGER NOT NULL,
+                        FOREIGN KEY(reservationId) REFERENCES reservations(id)
+                            ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS index_community_games_reservationId ON community_games(reservationId)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_community_games_status ON community_games(status)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_community_games_organizerEmail ON community_games(organizerEmail)"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS community_game_participants (
+                        gameId INTEGER NOT NULL,
+                        email TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        joinedAtEpochMillis INTEGER NOT NULL,
+                        PRIMARY KEY(gameId, email),
+                        FOREIGN KEY(gameId) REFERENCES community_games(id)
+                            ON UPDATE NO ACTION ON DELETE CASCADE,
+                        FOREIGN KEY(email) REFERENCES accounts(email)
+                            ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_community_game_participants_email ON community_game_participants(email)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_community_game_participants_gameId_status ON community_game_participants(gameId, status)"
                 )
             }
         }

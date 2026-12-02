@@ -3,6 +3,11 @@ package com.grupo2.sportconnect.data.repository
 import com.grupo2.sportconnect.domain.model.AthleteRegistration
 import com.grupo2.sportconnect.domain.model.ActivityType
 import com.grupo2.sportconnect.domain.model.Court
+import com.grupo2.sportconnect.domain.model.CommunityGame
+import com.grupo2.sportconnect.domain.model.CommunityGameDraft
+import com.grupo2.sportconnect.domain.model.CommunityGameParticipant
+import com.grupo2.sportconnect.domain.model.CommunityGameStatus
+import com.grupo2.sportconnect.domain.model.GameMembershipStatus
 import com.grupo2.sportconnect.domain.model.PasswordRecoveryRequest
 import com.grupo2.sportconnect.domain.model.Reservation
 import com.grupo2.sportconnect.domain.model.ReservationRequest
@@ -24,6 +29,7 @@ import com.grupo2.sportconnect.domain.model.isValidAt
 import com.grupo2.sportconnect.domain.model.toScheduleOccupancy
 import com.grupo2.sportconnect.domain.repository.AuthRepository
 import com.grupo2.sportconnect.domain.repository.CourtRepository
+import com.grupo2.sportconnect.domain.repository.CommunityGameRepository
 import com.grupo2.sportconnect.domain.repository.RepositoryException
 import com.grupo2.sportconnect.domain.repository.WorkshopRepository
 import com.grupo2.sportconnect.domain.usecase.IsReservationAvailableUseCase
@@ -36,7 +42,7 @@ class InMemorySportConnectRepository(
     private val isReservationAvailable: IsReservationAvailableUseCase =
         IsReservationAvailableUseCase(),
     private val clock: Clock = Clock.systemUTC()
-) : CourtRepository, AuthRepository, WorkshopRepository {
+) : CourtRepository, AuthRepository, WorkshopRepository, CommunityGameRepository {
     private val lock = Any()
     private val courts = demoCourts()
     private val reservations = mutableListOf<Reservation>()
@@ -72,6 +78,8 @@ class InMemorySportConnectRepository(
         )
     )
     private val recoveryRequests = mutableListOf<PasswordRecoveryRequest>()
+    private val communityGames = mutableListOf<StoredCommunityGame>()
+    private var nextCommunityGameId = 1L
 
     init {
         demoWorkshopSessionDrafts(LocalDate.now(clock.withZone(SPORTCONNECT_ZONE)))
@@ -86,6 +94,164 @@ class InMemorySportConnectRepository(
             workshopSessions.map { session ->
                 session.copy(enrolledCount = activeEnrollmentCount(session.id))
             }
+        }
+
+    override suspend fun getOpenCommunityGames(): List<CommunityGame> =
+        synchronized(lock) {
+            communityGames.map { it.game }
+                .filter { game ->
+                    game.status == CommunityGameStatus.OPEN &&
+                        game.reservationId.let { id ->
+                            reservations.any { reservation ->
+                                reservation.id == id &&
+                                    reservation.status == ReservationStatus.CONFIRMED &&
+                                    reservation.activityStartEpochMillis() > clock.millis()
+                            }
+                        }
+                }
+                .sortedWith(compareBy(CommunityGame::date, CommunityGame::startMinutes))
+        }
+
+    override suspend fun getMyCommunityGames(email: String): List<CommunityGame> =
+        synchronized(lock) {
+            val normalizedEmail = email.trim().lowercase()
+            communityGames
+                .filter { stored ->
+                    stored.game.organizerEmail == normalizedEmail ||
+                        stored.membershipStatuses.containsKey(normalizedEmail)
+                }
+                .sortedWith(compareBy({ it.game.date }, { it.game.startMinutes }))
+                .map { stored ->
+                    stored.game.copy(
+                        membershipStatus = stored.membershipStatuses[normalizedEmail]
+                    )
+                }
+        }
+
+    override suspend fun createCommunityGame(
+        draft: CommunityGameDraft,
+        organizerEmail: String
+    ): Boolean = synchronized(lock) {
+        val normalizedEmail = organizerEmail.trim().lowercase()
+        val reservation = reservations.firstOrNull { it.id == draft.reservationId }
+            ?: return@synchronized false
+        val court = courts.firstOrNull { it.name == reservation.courtName }
+            ?: return@synchronized false
+        val reservedPlaces =
+            1L + draft.confirmedFriends.toLong() + draft.openSlots.toLong()
+        val organizer = accounts[normalizedEmail]
+            ?.takeIf { it.profile.role == UserRole.ATHLETE }
+            ?: return@synchronized false
+        if (reservation.ownerEmail != normalizedEmail ||
+            reservation.status != ReservationStatus.CONFIRMED ||
+            reservation.activityType != ActivityType.COURT ||
+            reservation.activityStartEpochMillis() <= clock.millis() ||
+            draft.level.isBlank() ||
+            draft.description.isBlank() ||
+            draft.confirmedFriends < 0 ||
+            draft.openSlots <= 0 ||
+            draft.contributionPEN < 0 ||
+            reservedPlaces > court.capacity.toLong() ||
+            communityGames.any { it.game.reservationId == reservation.id }
+        ) {
+            return@synchronized false
+        }
+        communityGames += StoredCommunityGame(
+            game = CommunityGame(
+                id = nextCommunityGameId++,
+                reservationId = reservation.id,
+                organizerEmail = normalizedEmail,
+                organizerName = listOf(
+                    organizer.profile.firstName,
+                    organizer.profile.lastName
+                ).filter(String::isNotBlank).joinToString(" ").ifBlank { normalizedEmail },
+                sport = court.sport,
+                courtName = court.name,
+                venue = court.venue,
+                date = reservation.date,
+                startMinutes = reservation.startMinutes,
+                endMinutes = reservation.endMinutes,
+                courtCapacity = court.capacity,
+                level = draft.level.trim(),
+                description = draft.description.trim(),
+                confirmedFriends = draft.confirmedFriends,
+                openSlots = draft.openSlots,
+                contributionPEN = draft.contributionPEN,
+                status = CommunityGameStatus.OPEN
+            )
+        )
+        true
+    }
+
+    override suspend fun joinCommunityGame(gameId: Long, email: String): Boolean =
+        synchronized(lock) {
+            val normalizedEmail = email.trim().lowercase()
+            val stored = communityGames.firstOrNull { it.game.id == gameId }
+                ?: return@synchronized false
+            val game = stored.game
+            val reservation = reservations.firstOrNull { it.id == game.reservationId }
+            val account = accounts[normalizedEmail]
+            if (account?.profile?.role != UserRole.ATHLETE ||
+                game.status != CommunityGameStatus.OPEN ||
+                reservation?.status != ReservationStatus.CONFIRMED ||
+                reservation.activityStartEpochMillis() <= clock.millis() ||
+                game.organizerEmail == normalizedEmail ||
+                stored.membershipStatuses[normalizedEmail] == GameMembershipStatus.JOINED ||
+                game.participants.size >= game.openSlots
+            ) {
+                return@synchronized false
+            }
+            stored.membershipStatuses[normalizedEmail] = GameMembershipStatus.JOINED
+            stored.game = game.copy(
+                participants = game.participants.filterNot { it.email == normalizedEmail } +
+                    CommunityGameParticipant(
+                        email = normalizedEmail,
+                        displayName = listOf(account.profile.firstName, account.profile.lastName)
+                            .filter(String::isNotBlank)
+                            .joinToString(" ")
+                            .ifBlank { normalizedEmail },
+                        district = account.profile.district
+                    )
+            )
+            true
+        }
+
+    override suspend fun leaveCommunityGame(gameId: Long, email: String): Boolean =
+        synchronized(lock) {
+            val normalizedEmail = email.trim().lowercase()
+            val stored = communityGames.firstOrNull { it.game.id == gameId }
+                ?: return@synchronized false
+            val reservation = reservations.firstOrNull { it.id == stored.game.reservationId }
+                ?: return@synchronized false
+            if (stored.membershipStatuses[normalizedEmail] != GameMembershipStatus.JOINED ||
+                stored.game.organizerEmail == normalizedEmail ||
+                stored.game.status == CommunityGameStatus.CANCELLED ||
+                reservation.activityStartEpochMillis() <= clock.millis()
+            ) {
+                return@synchronized false
+            }
+            stored.membershipStatuses[normalizedEmail] = GameMembershipStatus.LEFT
+            stored.game = stored.game.copy(
+                participants = stored.game.participants.filterNot { it.email == normalizedEmail }
+            )
+            true
+        }
+
+    override suspend fun closeCommunityGame(gameId: Long, organizerEmail: String): Boolean =
+        synchronized(lock) {
+            val normalizedEmail = organizerEmail.trim().lowercase()
+            val stored = communityGames.firstOrNull { it.game.id == gameId }
+                ?: return@synchronized false
+            val reservation = reservations.firstOrNull { it.id == stored.game.reservationId }
+            if (stored.game.organizerEmail != normalizedEmail ||
+                stored.game.status != CommunityGameStatus.OPEN ||
+                reservation?.status != ReservationStatus.CONFIRMED ||
+                reservation.activityStartEpochMillis() <= clock.millis()
+            ) {
+                return@synchronized false
+            }
+            stored.game = stored.game.copy(status = CommunityGameStatus.CLOSED)
+            true
         }
 
     override suspend fun createWorkshopSession(
@@ -298,6 +464,17 @@ class InMemorySportConnectRepository(
                 passToken = null,
                 cancellationLate = now > activityStart - CANCELLATION_WINDOW_MILLIS
             )
+            communityGames.firstOrNull { it.game.reservationId == reservation.id }?.let { stored ->
+                stored.game = stored.game.copy(
+                    status = CommunityGameStatus.CANCELLED,
+                    participants = emptyList()
+                )
+                stored.membershipStatuses.keys.toList().forEach { email ->
+                    if (stored.membershipStatuses[email] == GameMembershipStatus.JOINED) {
+                        stored.membershipStatuses[email] = GameMembershipStatus.CANCELLED
+                    }
+                }
+            }
             true
         }
 
@@ -443,6 +620,11 @@ class InMemorySportConnectRepository(
     private data class StoredAccount(
         val password: String,
         val profile: UserProfile
+    )
+
+    private data class StoredCommunityGame(
+        var game: CommunityGame,
+        val membershipStatuses: MutableMap<String, GameMembershipStatus> = mutableMapOf()
     )
 
     internal fun demoCourts(): List<Court> = listOf(

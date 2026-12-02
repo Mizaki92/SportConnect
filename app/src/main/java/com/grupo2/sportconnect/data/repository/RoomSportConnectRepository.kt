@@ -6,6 +6,9 @@ import com.grupo2.sportconnect.data.local.AccountSportEntity
 import com.grupo2.sportconnect.data.local.AccountWithSports
 import com.grupo2.sportconnect.data.local.CourtEntity
 import com.grupo2.sportconnect.data.local.CourtSlotEntity
+import com.grupo2.sportconnect.data.local.CommunityGameEntity
+import com.grupo2.sportconnect.data.local.CommunityGameParticipantEntity
+import com.grupo2.sportconnect.data.local.CommunityGameWithReservation
 import com.grupo2.sportconnect.data.local.RecoveryRequestEntity
 import com.grupo2.sportconnect.data.local.ReservationEntity
 import com.grupo2.sportconnect.data.local.SportConnectDatabase
@@ -17,6 +20,11 @@ import com.grupo2.sportconnect.data.security.PasswordDigest
 import com.grupo2.sportconnect.domain.model.AthleteRegistration
 import com.grupo2.sportconnect.domain.model.ActivityType
 import com.grupo2.sportconnect.domain.model.Court
+import com.grupo2.sportconnect.domain.model.CommunityGame
+import com.grupo2.sportconnect.domain.model.CommunityGameDraft
+import com.grupo2.sportconnect.domain.model.CommunityGameParticipant
+import com.grupo2.sportconnect.domain.model.CommunityGameStatus
+import com.grupo2.sportconnect.domain.model.GameMembershipStatus
 import com.grupo2.sportconnect.domain.model.PasswordRecoveryRequest
 import com.grupo2.sportconnect.domain.model.RecoveryIdentifierType
 import com.grupo2.sportconnect.domain.model.Reservation
@@ -37,6 +45,7 @@ import com.grupo2.sportconnect.domain.model.intervalsOverlap
 import com.grupo2.sportconnect.domain.model.isValidAt
 import com.grupo2.sportconnect.domain.repository.AuthRepository
 import com.grupo2.sportconnect.domain.repository.CourtRepository
+import com.grupo2.sportconnect.domain.repository.CommunityGameRepository
 import com.grupo2.sportconnect.domain.repository.RepositoryException
 import com.grupo2.sportconnect.domain.repository.WorkshopRepository
 import com.grupo2.sportconnect.domain.usecase.IsReservationAvailableUseCase
@@ -54,7 +63,7 @@ class RoomSportConnectRepository(
     private val isReservationAvailable: IsReservationAvailableUseCase =
         IsReservationAvailableUseCase(),
     private val clock: Clock = Clock.systemUTC()
-) : CourtRepository, AuthRepository, WorkshopRepository {
+) : CourtRepository, AuthRepository, WorkshopRepository, CommunityGameRepository {
     private val dao = database.sportConnectDao()
     private val initializationMutex = Mutex()
     @Volatile
@@ -112,6 +121,163 @@ class RoomSportConnectRepository(
         dao.expireReservations(clock.millis())
         return dao.getWorkshopSessions().map { row ->
             row.toDomain(dao.getActiveEnrollmentCount(row.session.id))
+        }
+    }
+
+    override suspend fun getOpenCommunityGames(): List<CommunityGame> {
+        initializeIfNeeded()
+        dao.expireReservations(clock.millis())
+        val now = clock.millis()
+        val openGames = dao.getOpenCommunityGames().filter { row ->
+            row.reservation.status == ReservationStatus.CONFIRMED.name &&
+                row.reservation.activityType == ActivityType.COURT.name &&
+                row.reservation.toDomain().activityStartEpochMillis() > now
+        }
+        val games = mutableListOf<CommunityGame>()
+        for (row in openGames) games += row.toDomain()
+        return games
+    }
+
+    override suspend fun getMyCommunityGames(email: String): List<CommunityGame> {
+        initializeIfNeeded()
+        dao.expireReservations(clock.millis())
+        val normalizedEmail = email.trim().lowercase()
+        val rows = dao.getCommunityGamesForMember(normalizedEmail)
+        val games = mutableListOf<CommunityGame>()
+        for (row in rows) {
+            val membership = dao.getCommunityGameMembership(row.game.id, normalizedEmail)
+                ?.status?.let(GameMembershipStatus::valueOf)
+            games += row.toDomain(membership)
+        }
+        return games
+    }
+
+    override suspend fun createCommunityGame(
+        draft: CommunityGameDraft,
+        organizerEmail: String
+    ): Boolean {
+        initializeIfNeeded()
+        val normalizedEmail = organizerEmail.trim().lowercase()
+        return database.withTransaction {
+            val reservation = dao.getReservation(draft.reservationId)
+                ?: return@withTransaction false
+            val court = dao.getCourt(reservation.courtName)
+                ?: return@withTransaction false
+            val now = clock.millis()
+            val reservedPlaces =
+                1L + draft.confirmedFriends.toLong() + draft.openSlots.toLong()
+            if (dao.getAccountByEmail(normalizedEmail)?.role != UserRole.ATHLETE.name ||
+                reservation.ownerEmail != normalizedEmail ||
+                reservation.status != ReservationStatus.CONFIRMED.name ||
+                reservation.activityType != ActivityType.COURT.name ||
+                reservation.toDomain().activityStartEpochMillis() <= now ||
+                draft.level.isBlank() ||
+                draft.description.isBlank() ||
+                draft.confirmedFriends < 0 ||
+                draft.openSlots <= 0 ||
+                draft.contributionPEN < 0 ||
+                reservedPlaces > court.capacity.toLong() ||
+                dao.getCommunityGameForReservation(reservation.id) != null
+            ) {
+                return@withTransaction false
+            }
+            dao.insertCommunityGame(
+                CommunityGameEntity(
+                    reservationId = reservation.id,
+                    organizerEmail = normalizedEmail,
+                    level = draft.level.trim(),
+                    description = draft.description.trim(),
+                    confirmedFriends = draft.confirmedFriends,
+                    openSlots = draft.openSlots,
+                    contributionPEN = draft.contributionPEN,
+                    status = CommunityGameStatus.OPEN.name,
+                    createdAtEpochMillis = now
+                )
+            )
+            true
+        }
+    }
+
+    override suspend fun joinCommunityGame(gameId: Long, email: String): Boolean {
+        initializeIfNeeded()
+        val normalizedEmail = email.trim().lowercase()
+        return database.withTransaction {
+            val game = dao.getCommunityGame(gameId) ?: return@withTransaction false
+            val reservation = dao.getReservation(game.reservationId)
+                ?: return@withTransaction false
+            val now = clock.millis()
+            val account = dao.getAccountByEmail(normalizedEmail)
+            val existingMembership = dao.getCommunityGameMembership(gameId, normalizedEmail)
+            if (account?.role != UserRole.ATHLETE.name ||
+                game.status != CommunityGameStatus.OPEN.name ||
+                reservation.status != ReservationStatus.CONFIRMED.name ||
+                reservation.toDomain().activityStartEpochMillis() <= now ||
+                game.organizerEmail == normalizedEmail ||
+                existingMembership?.status == GameMembershipStatus.JOINED.name ||
+                dao.getCommunityGameParticipantCount(gameId) >= game.openSlots
+            ) {
+                return@withTransaction false
+            }
+            if (existingMembership == null) {
+                dao.insertCommunityGameParticipant(
+                    CommunityGameParticipantEntity(
+                        gameId = gameId,
+                        email = normalizedEmail,
+                        status = GameMembershipStatus.JOINED.name,
+                        joinedAtEpochMillis = now
+                    )
+                )
+            } else {
+                dao.updateCommunityGameParticipant(
+                    existingMembership.copy(
+                        status = GameMembershipStatus.JOINED.name,
+                        joinedAtEpochMillis = now
+                    )
+                )
+            }
+            true
+        }
+    }
+
+    override suspend fun leaveCommunityGame(gameId: Long, email: String): Boolean {
+        initializeIfNeeded()
+        val normalizedEmail = email.trim().lowercase()
+        return database.withTransaction {
+            val game = dao.getCommunityGame(gameId) ?: return@withTransaction false
+            val reservation = dao.getReservation(game.reservationId)
+                ?: return@withTransaction false
+            val membership = dao.getCommunityGameMembership(gameId, normalizedEmail)
+                ?: return@withTransaction false
+            if (membership.status != GameMembershipStatus.JOINED.name ||
+                game.organizerEmail == normalizedEmail ||
+                reservation.toDomain().activityStartEpochMillis() <= clock.millis() ||
+                game.status == CommunityGameStatus.CANCELLED.name
+            ) {
+                return@withTransaction false
+            }
+            dao.updateCommunityGameParticipant(
+                membership.copy(status = GameMembershipStatus.LEFT.name)
+            )
+            true
+        }
+    }
+
+    override suspend fun closeCommunityGame(gameId: Long, organizerEmail: String): Boolean {
+        initializeIfNeeded()
+        val normalizedEmail = organizerEmail.trim().lowercase()
+        return database.withTransaction {
+            val game = dao.getCommunityGame(gameId) ?: return@withTransaction false
+            val reservation = dao.getReservation(game.reservationId)
+                ?: return@withTransaction false
+            if (game.organizerEmail != normalizedEmail ||
+                game.status != CommunityGameStatus.OPEN.name ||
+                reservation.status != ReservationStatus.CONFIRMED.name ||
+                reservation.toDomain().activityStartEpochMillis() <= clock.millis()
+            ) {
+                return@withTransaction false
+            }
+            dao.updateCommunityGame(game.copy(status = CommunityGameStatus.CLOSED.name))
+            true
         }
     }
 
@@ -328,6 +494,10 @@ class RoomSportConnectRepository(
                         domainReservation.activityStartEpochMillis() - CANCELLATION_WINDOW_MILLIS
                 )
             )
+            dao.getCommunityGameForReservation(reservation.id)?.let { game ->
+                dao.updateCommunityGame(game.copy(status = CommunityGameStatus.CANCELLED.name))
+                dao.cancelCommunityGameParticipants(game.id)
+            }
             true
         }
     }
@@ -543,6 +713,49 @@ class RoomSportConnectRepository(
             throw RepositoryException("Esta función requiere una cuenta de administrador.")
         }
     }
+
+        private suspend fun CommunityGameWithReservation.toDomain(
+            membershipStatus: GameMembershipStatus? = null
+        ): CommunityGame {
+            val court = dao.getCourt(reservation.courtName)
+                ?: throw RepositoryException("No se encontró el espacio de la reserva.")
+            val organizer = dao.getAccountByEmail(game.organizerEmail)
+                ?: throw RepositoryException("No se encontró la cuenta organizadora.")
+            val participants = dao.getCommunityGameParticipants(game.id).map { participant ->
+                CommunityGameParticipant(
+                    email = participant.participant.email,
+                    displayName = listOf(participant.firstName, participant.lastName)
+                        .filter(String::isNotBlank)
+                        .joinToString(" ")
+                        .ifBlank { participant.participant.email },
+                    district = participant.district
+                )
+            }
+            return CommunityGame(
+                id = game.id,
+                reservationId = game.reservationId,
+                organizerEmail = game.organizerEmail,
+                organizerName = listOf(organizer.firstName, organizer.lastName)
+                    .filter(String::isNotBlank)
+                    .joinToString(" ")
+                    .ifBlank { organizer.email },
+                sport = court.sport,
+                courtName = reservation.courtName,
+                venue = court.venue,
+                date = LocalDate.parse(reservation.date),
+                startMinutes = reservation.startMinutes,
+                endMinutes = reservation.endMinutes,
+                courtCapacity = court.capacity,
+                level = game.level,
+                description = game.description,
+                confirmedFriends = game.confirmedFriends,
+                openSlots = game.openSlots,
+                contributionPEN = game.contributionPEN,
+                status = CommunityGameStatus.valueOf(game.status),
+                participants = participants,
+                membershipStatus = membershipStatus
+            )
+        }
 }
 
 private fun AccountWithSports.toDomain() = UserProfile(

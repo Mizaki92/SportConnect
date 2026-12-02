@@ -3,6 +3,8 @@ package com.grupo2.sportconnect.data.repository
 import com.grupo2.sportconnect.data.remote.SportConnectApiService
 import com.grupo2.sportconnect.domain.model.AthleteRegistration
 import com.grupo2.sportconnect.domain.model.Court
+import com.grupo2.sportconnect.domain.model.CommunityGame
+import com.grupo2.sportconnect.domain.model.CommunityGameDraft
 import com.grupo2.sportconnect.domain.model.PasswordRecoveryRequest
 import com.grupo2.sportconnect.domain.model.Reservation
 import com.grupo2.sportconnect.domain.model.ReservationRequest
@@ -11,12 +13,13 @@ import com.grupo2.sportconnect.domain.model.WorkshopSession
 import com.grupo2.sportconnect.domain.model.WorkshopSessionDraft
 import com.grupo2.sportconnect.domain.repository.AuthRepository
 import com.grupo2.sportconnect.domain.repository.CourtRepository
+import com.grupo2.sportconnect.domain.repository.CommunityGameRepository
 import com.grupo2.sportconnect.domain.repository.RepositoryException
 import com.grupo2.sportconnect.domain.repository.WorkshopRepository
 
 class ApiCourtRepository(
     private val apiService: SportConnectApiService
-) : CourtRepository, WorkshopRepository {
+) : CourtRepository, WorkshopRepository, CommunityGameRepository {
     override suspend fun getCourts(): List<Court> = apiService.getCourts()
     override suspend fun getReservations(): List<Reservation> = apiService.getReservations()
     override suspend fun getMyReservations(ownerEmail: String): List<Reservation> =
@@ -63,6 +66,27 @@ class ApiCourtRepository(
 
     override suspend fun closeWorkshopSession(sessionId: Long, adminEmail: String): Boolean =
         throw RepositoryException("La gestión de talleres requiere soporte del servicio remoto.")
+
+    override suspend fun getOpenCommunityGames(): List<CommunityGame> =
+        throw RepositoryException("Busco Equipo requiere soporte del servicio remoto.")
+
+    override suspend fun getMyCommunityGames(email: String): List<CommunityGame> =
+        throw RepositoryException("Mis partidas requieren soporte del servicio remoto.")
+
+    override suspend fun createCommunityGame(
+        draft: CommunityGameDraft,
+        organizerEmail: String
+    ): Boolean =
+        throw RepositoryException("La publicación de partidas requiere soporte del servicio remoto.")
+
+    override suspend fun joinCommunityGame(gameId: Long, email: String): Boolean =
+        throw RepositoryException("La inscripción en partidas requiere soporte del servicio remoto.")
+
+    override suspend fun leaveCommunityGame(gameId: Long, email: String): Boolean =
+        throw RepositoryException("La salida de partidas requiere soporte del servicio remoto.")
+
+    override suspend fun closeCommunityGame(gameId: Long, organizerEmail: String): Boolean =
+        throw RepositoryException("La gestión de partidas requiere soporte del servicio remoto.")
 }
 
 class ApiAuthRepository(

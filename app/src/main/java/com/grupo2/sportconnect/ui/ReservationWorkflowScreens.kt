@@ -52,6 +52,9 @@ import androidx.core.net.toUri
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import com.grupo2.sportconnect.domain.model.Reservation
+import com.grupo2.sportconnect.domain.model.CommunityGame
+import com.grupo2.sportconnect.domain.model.CommunityGameStatus
+import com.grupo2.sportconnect.domain.model.GameMembershipStatus
 import com.grupo2.sportconnect.domain.model.ReservationStatus
 import com.grupo2.sportconnect.domain.model.ActivityType
 import com.grupo2.sportconnect.domain.model.UserProfile
@@ -59,6 +62,7 @@ import com.grupo2.sportconnect.domain.model.activityStartEpochMillis
 import com.grupo2.sportconnect.domain.repository.RepositoryException
 import com.grupo2.sportconnect.domain.usecase.CancelReservationUseCase
 import com.grupo2.sportconnect.domain.usecase.GetMyReservationsUseCase
+import com.grupo2.sportconnect.domain.usecase.GetMyCommunityGamesUseCase
 import com.grupo2.sportconnect.domain.usecase.GetPendingReceiptReviewsUseCase
 import com.grupo2.sportconnect.domain.usecase.ReviewReservationReceiptUseCase
 import com.grupo2.sportconnect.domain.usecase.SubmitReservationReceiptUseCase
@@ -75,13 +79,16 @@ import java.util.Locale
 internal fun MyActivitiesScreen(
     profile: UserProfile,
     getMyReservations: GetMyReservationsUseCase,
+    getMyCommunityGames: GetMyCommunityGamesUseCase,
     submitReceipt: SubmitReservationReceiptUseCase,
     cancelReservation: CancelReservationUseCase,
+    onCommunityGamesClick: () -> Unit,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var reservations by remember { mutableStateOf(emptyList<Reservation>()) }
+    var communityGames by remember { mutableStateOf(emptyList<CommunityGame>()) }
     var error by remember { mutableStateOf<String?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
     var receiptReservationId by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -89,6 +96,7 @@ internal fun MyActivitiesScreen(
     val refresh: suspend () -> Unit = {
         try {
             reservations = getMyReservations(profile.email)
+            communityGames = getMyCommunityGames(profile.email)
             error = null
         } catch (exception: RepositoryException) {
             error = exception.userMessage
@@ -124,13 +132,13 @@ internal fun MyActivitiesScreen(
         }
     }
 
-    LaunchedEffect(profile.email, getMyReservations) { refresh() }
+    LaunchedEffect(profile.email, getMyReservations, getMyCommunityGames) { refresh() }
 
     WorkflowScaffold(title = "Mis actividades", onBack = onBack) {
         if (error != null) {
             WorkflowMessage(error!!)
         }
-        if (reservations.isEmpty() && error == null) {
+        if (reservations.isEmpty() && communityGames.isEmpty() && error == null) {
             Text(
                 "Todavía no tienes actividades.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -202,6 +210,37 @@ internal fun MyActivitiesScreen(
                 }
             }
         }
+        if (communityGames.isNotEmpty()) {
+            Text("Partidas de Busco Equipo", style = MaterialTheme.typography.titleLarge)
+            communityGames.forEach { game ->
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text("${game.sport} · ${game.level}", fontWeight = FontWeight.Bold)
+                        Text("${game.venue} · ${game.courtName}")
+                        Text(
+                            "${game.date.format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))} · " +
+                                "${formatMinutes(game.startMinutes)}–${formatMinutes(game.endMinutes)}"
+                        )
+                        Text(
+                            "Estado: ${game.status.toActivitiesLabel()} · " +
+                                game.membershipStatus.toActivitiesLabel(
+                                    game.organizerEmail == profile.email
+                                )
+                        )
+                        Text(
+                            if (game.contributionPEN == 0) "Sin aporte acordado."
+                            else "Aporte informado: ${formatPEN(game.contributionPEN)} por persona; se coordina fuera de la app."
+                        )
+                    }
+                }
+            }
+            OutlinedButton(onClick = onCommunityGamesClick) {
+                Text("Gestionar o explorar partidas")
+            }
+        }
     }
 
     message?.let {
@@ -258,6 +297,20 @@ internal fun MyActivitiesScreen(
             }
         )
     }
+}
+
+private fun CommunityGameStatus.toActivitiesLabel(): String = when (this) {
+    CommunityGameStatus.OPEN -> "Convocatoria abierta"
+    CommunityGameStatus.CLOSED -> "Convocatoria cerrada"
+    CommunityGameStatus.CANCELLED -> "Cancelada"
+}
+
+private fun GameMembershipStatus?.toActivitiesLabel(isOrganizer: Boolean): String = when {
+    isOrganizer -> "Organizador"
+    this == GameMembershipStatus.JOINED -> "Inscrito"
+    this == GameMembershipStatus.LEFT -> "Saliste"
+    this == GameMembershipStatus.CANCELLED -> "Inscripción cancelada"
+    else -> "Participante"
 }
 
 @Composable

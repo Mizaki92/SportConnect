@@ -8,6 +8,9 @@ import com.grupo2.sportconnect.data.repository.InMemorySportConnectRepository
 import com.grupo2.sportconnect.data.repository.RoomSportConnectRepository
 import com.grupo2.sportconnect.domain.model.ReservationRequest
 import com.grupo2.sportconnect.domain.model.AthleteRegistration
+import com.grupo2.sportconnect.domain.model.CommunityGameDraft
+import com.grupo2.sportconnect.domain.model.CommunityGameStatus
+import com.grupo2.sportconnect.domain.model.GameMembershipStatus
 import com.grupo2.sportconnect.domain.model.SportLevel
 import com.grupo2.sportconnect.domain.model.SportProfile
 import com.grupo2.sportconnect.domain.model.UserRole
@@ -189,5 +192,68 @@ class RoomSportConnectRepositoryTest {
                 InMemorySportConnectRepository.DEMO_EMAIL
             )
         )
+    }
+
+    @Test
+    fun communityGameMembershipPersistsAndReservationCancellationCancelsGame() = runBlocking {
+        val clock = Clock.fixed(Instant.parse("2030-04-07T12:00:00Z"), ZoneOffset.UTC)
+        val repository = RoomSportConnectRepository(database, clock = clock)
+        val court = repository.getCourts().single { it.hourlyPricePEN == 0 }
+        val slot = court.scheduleByDay.getValue("Hoy").first()
+        val request = ReservationRequest(court, "Hoy", LocalDate.of(2030, 4, 20), slot)
+        assertTrue(repository.requestReservation(request, InMemorySportConnectRepository.DEMO_EMAIL))
+        val reservation = repository.getMyReservations(InMemorySportConnectRepository.DEMO_EMAIL).single()
+        assertTrue(
+            repository.registerAthlete(
+                AthleteRegistration(
+                    firstName = "Jugador",
+                    lastName = "Invitado",
+                    document = "12345678",
+                    phone = "900000003",
+                    email = "jugador@example.com",
+                    district = "Lima",
+                    password = "Sport123",
+                    confirmation = "Sport123",
+                    termsAccepted = true
+                )
+            )
+        )
+        assertTrue(
+            repository.createCommunityGame(
+                CommunityGameDraft(
+                    reservationId = reservation.id,
+                    level = "Inicial",
+                    description = "Partida instrumentada.",
+                    confirmedFriends = 2,
+                    openSlots = 1,
+                    contributionPEN = 5
+                ),
+                InMemorySportConnectRepository.DEMO_EMAIL
+            )
+        )
+        val game = repository.getOpenCommunityGames().single()
+        assertTrue(repository.joinCommunityGame(game.id, "jugador@example.com"))
+        assertFalse(repository.joinCommunityGame(game.id, "jugador@example.com"))
+        assertEquals(
+            0,
+            repository.getOpenCommunityGames().single().availablePlaces
+        )
+        assertTrue(repository.leaveCommunityGame(game.id, "jugador@example.com"))
+        assertEquals(
+            GameMembershipStatus.LEFT,
+            repository.getMyCommunityGames("jugador@example.com").single().membershipStatus
+        )
+        assertTrue(repository.joinCommunityGame(game.id, "jugador@example.com"))
+
+        assertTrue(
+            repository.cancelReservation(
+                reservation.id,
+                InMemorySportConnectRepository.DEMO_EMAIL
+            )
+        )
+        val cancelledGame = repository.getMyCommunityGames("jugador@example.com").single()
+        assertEquals(CommunityGameStatus.CANCELLED, cancelledGame.status)
+        assertEquals(GameMembershipStatus.CANCELLED, cancelledGame.membershipStatus)
+        assertTrue(repository.getOpenCommunityGames().isEmpty())
     }
 }

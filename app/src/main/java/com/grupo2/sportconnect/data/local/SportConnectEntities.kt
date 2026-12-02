@@ -114,6 +114,61 @@ data class WorkshopSessionEntity(
     val status: String
 )
 
+@Entity(
+    tableName = "community_games",
+    foreignKeys = [
+        ForeignKey(
+            entity = ReservationEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["reservationId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["reservationId"], unique = true),
+        Index("status"),
+        Index("organizerEmail")
+    ]
+)
+data class CommunityGameEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val reservationId: Long,
+    val organizerEmail: String,
+    val level: String,
+    val description: String,
+    val confirmedFriends: Int,
+    val openSlots: Int,
+    val contributionPEN: Int,
+    val status: String,
+    val createdAtEpochMillis: Long
+)
+
+@Entity(
+    tableName = "community_game_participants",
+    primaryKeys = ["gameId", "email"],
+    foreignKeys = [
+        ForeignKey(
+            entity = CommunityGameEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["gameId"],
+            onDelete = ForeignKey.CASCADE
+        ),
+        ForeignKey(
+            entity = AccountEntity::class,
+            parentColumns = ["email"],
+            childColumns = ["email"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index("email"), Index(value = ["gameId", "status"])]
+)
+data class CommunityGameParticipantEntity(
+    val gameId: Long,
+    val email: String,
+    val status: String,
+    val joinedAtEpochMillis: Long
+)
+
 @Entity(tableName = "accounts", indices = [Index(value = ["document"], unique = true)])
 data class AccountEntity(
     @PrimaryKey val email: String,

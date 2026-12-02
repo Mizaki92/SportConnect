@@ -27,6 +27,9 @@ interface SportConnectDao {
     @Query("SELECT COUNT(*) FROM courts WHERE name = :courtName")
     suspend fun getCourtCountByName(courtName: String): Int
 
+    @Query("SELECT * FROM courts WHERE name = :courtName LIMIT 1")
+    suspend fun getCourt(courtName: String): CourtEntity?
+
     @Query("SELECT * FROM reservations ORDER BY date, startMinutes")
     suspend fun getReservations(): List<ReservationEntity>
 
@@ -50,6 +53,89 @@ interface SportConnectDao {
 
     @Query("SELECT * FROM reservations WHERE id = :reservationId LIMIT 1")
     suspend fun getReservation(reservationId: Long): ReservationEntity?
+
+    @Query("SELECT * FROM community_games WHERE reservationId = :reservationId LIMIT 1")
+    suspend fun getCommunityGameForReservation(reservationId: Long): CommunityGameEntity?
+
+    @Query("SELECT * FROM community_games WHERE id = :gameId LIMIT 1")
+    suspend fun getCommunityGame(gameId: Long): CommunityGameEntity?
+
+    @Transaction
+    @Query(
+        """
+        SELECT community_games.* FROM community_games
+        INNER JOIN reservations ON reservations.id = community_games.reservationId
+        WHERE community_games.status = 'OPEN'
+        ORDER BY reservations.date, reservations.startMinutes
+        """
+    )
+    suspend fun getOpenCommunityGames(): List<CommunityGameWithReservation>
+
+    @Transaction
+    @Query(
+        """
+        SELECT DISTINCT community_games.* FROM community_games
+        LEFT JOIN community_game_participants
+          ON community_game_participants.gameId = community_games.id
+        WHERE community_games.organizerEmail = :email
+           OR community_game_participants.email = :email
+        ORDER BY (SELECT date FROM reservations WHERE id = community_games.reservationId),
+                 (SELECT startMinutes FROM reservations WHERE id = community_games.reservationId)
+        """
+    )
+    suspend fun getCommunityGamesForMember(email: String): List<CommunityGameWithReservation>
+
+    @Insert
+    suspend fun insertCommunityGame(game: CommunityGameEntity): Long
+
+    @Update
+    suspend fun updateCommunityGame(game: CommunityGameEntity)
+
+    @Query(
+        """
+        SELECT community_game_participants.*, accounts.firstName AS firstName,
+               accounts.lastName AS lastName, accounts.district AS district
+        FROM community_game_participants
+        INNER JOIN accounts ON accounts.email = community_game_participants.email
+        WHERE community_game_participants.gameId = :gameId
+          AND community_game_participants.status = 'JOINED'
+        ORDER BY community_game_participants.joinedAtEpochMillis
+        """
+    )
+    suspend fun getCommunityGameParticipants(gameId: Long): List<CommunityGameParticipantWithAccount>
+
+    @Query(
+        """
+        SELECT * FROM community_game_participants
+        WHERE gameId = :gameId AND email = :email LIMIT 1
+        """
+    )
+    suspend fun getCommunityGameMembership(
+        gameId: Long,
+        email: String
+    ): CommunityGameParticipantEntity?
+
+    @Query(
+        """
+        SELECT COUNT(*) FROM community_game_participants
+        WHERE gameId = :gameId AND status = 'JOINED'
+        """
+    )
+    suspend fun getCommunityGameParticipantCount(gameId: Long): Int
+
+    @Insert
+    suspend fun insertCommunityGameParticipant(participant: CommunityGameParticipantEntity)
+
+    @Update
+    suspend fun updateCommunityGameParticipant(participant: CommunityGameParticipantEntity)
+
+    @Query(
+        """
+        UPDATE community_game_participants SET status = 'CANCELLED'
+        WHERE gameId = :gameId AND status = 'JOINED'
+        """
+    )
+    suspend fun cancelCommunityGameParticipants(gameId: Long)
 
     @Insert
     suspend fun insertReservation(reservation: ReservationEntity): Long
@@ -163,4 +249,17 @@ data class WorkshopSessionWithWorkshop(
     @Embedded val session: WorkshopSessionEntity,
     @Relation(parentColumn = "workshopId", entityColumn = "id")
     val workshop: WorkshopEntity
+)
+
+data class CommunityGameWithReservation(
+    @Embedded val game: CommunityGameEntity,
+    @Relation(parentColumn = "reservationId", entityColumn = "id")
+    val reservation: ReservationEntity
+)
+
+data class CommunityGameParticipantWithAccount(
+    @Embedded val participant: CommunityGameParticipantEntity,
+    val firstName: String,
+    val lastName: String,
+    val district: String
 )

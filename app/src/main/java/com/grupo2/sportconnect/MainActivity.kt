@@ -17,6 +17,7 @@ import com.grupo2.sportconnect.ui.ProfileScreen
 import com.grupo2.sportconnect.ui.MyActivitiesScreen
 import com.grupo2.sportconnect.ui.ReceiptReviewScreen
 import com.grupo2.sportconnect.ui.WorkshopCatalogScreen
+import com.grupo2.sportconnect.ui.CommunityGamesScreen
 import com.grupo2.sportconnect.domain.model.ProfileUpdateResult
 import com.grupo2.sportconnect.domain.model.UserProfile
 import com.grupo2.sportconnect.ui.theme.SportConnectTheme
@@ -81,8 +82,10 @@ class MainActivity : ComponentActivity() {
                         MyActivitiesScreen(
                             profile = profile,
                             getMyReservations = container.getMyReservations,
+                            getMyCommunityGames = container.getMyCommunityGames,
                             submitReceipt = container.submitReservationReceipt,
                             cancelReservation = container.cancelReservation,
+                            onCommunityGamesClick = { destination = "community-games" },
                             onBack = { destination = "explore" }
                         )
                     } ?: ExploreScreen(
@@ -121,6 +124,19 @@ class MainActivity : ComponentActivity() {
                         onLoginClick = { destination = "login" },
                         onBack = { destination = "explore" }
                     )
+                    "community-games" -> CommunityGamesScreen(
+                        profile = currentUser,
+                        getCourts = container.getCourts,
+                        getMyReservations = container.getMyReservations,
+                        getOpenGames = container.getOpenCommunityGames,
+                        getMyGames = container.getMyCommunityGames,
+                        createGame = container.createCommunityGame,
+                        joinGame = container.joinCommunityGame,
+                        leaveGame = container.leaveCommunityGame,
+                        closeGame = container.closeCommunityGame,
+                        onLoginClick = { destination = "login" },
+                        onBack = { destination = "explore" }
+                    )
                     else -> ExploreScreen(
                         onLoginClick = { destination = "login" },
                         getCourts = container.getCourts,
@@ -133,6 +149,7 @@ class MainActivity : ComponentActivity() {
                         onMyActivitiesClick = { destination = "my-activities" },
                         onAdminReviewClick = { destination = "receipt-review" },
                         onWorkshopsClick = { destination = "workshops" },
+                        onCommunityGamesClick = { destination = "community-games" },
                         onProfileClick = {
                             destination = if (currentUser == null) "login" else "profile"
                         }

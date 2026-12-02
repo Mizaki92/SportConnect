@@ -81,7 +81,8 @@ fun ExploreScreen(
     onProfileClick: () -> Unit = onLoginClick,
     onMyActivitiesClick: () -> Unit = {},
     onAdminReviewClick: () -> Unit = {},
-    onWorkshopsClick: () -> Unit = {}
+    onWorkshopsClick: () -> Unit = {},
+    onCommunityGamesClick: () -> Unit = {}
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     var selectedSport by rememberSaveable { mutableStateOf("Todos") }
@@ -164,6 +165,14 @@ fun ExploreScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text("Explorar talleres y sesiones")
+                    }
+                }
+                item {
+                    OutlinedButton(
+                        onClick = onCommunityGamesClick,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Busco Equipo")
                     }
                 }
                 if (currentUser != null) {

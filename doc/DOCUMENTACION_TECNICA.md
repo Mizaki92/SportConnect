@@ -18,6 +18,7 @@ SportConnect es una aplicación Android académica que permite:
 - consultar talleres y sesiones con cupos;
 - inscribirse en una sesión gratuita o solicitar una inscripción pagada;
 - crear sesiones y cerrar inscripciones con la cuenta administrativa demo;
+- publicar partidas para buscar jugadores, controlar plazas y registrar participantes;
 - adjuntar un comprobante ficticio y revisar su estado;
 - cancelar una reserva y consultar actividades propias;
 - mostrar un pase QR local para una reserva confirmada;
@@ -44,12 +45,13 @@ El alcance implementado en el repositorio es un prototipo local. La app usa Room
 | Recuperación simulada | Solicitud local; no envía correo | `RequestPasswordRecoveryUseCase` |
 | Catálogo y gestión básica de sesiones de taller | Implementados localmente; crear, cerrar e inscribirse | `WorkshopCatalogScreen` |
 | Cupos y conflictos de espacio | Validados localmente al crear una sesión e inscribir | repositorios Room y memoria |
+| Busco Equipo y aportes informativos | Publicación desde reserva confirmada, filtros, unión/salida y cierre local | `CommunityGamesScreen` |
 | Interfaz con Jetpack Compose | Implementada | paquetes `ui` y `ui.theme` |
 | Contrato de backend HTTP | Definido, sin cliente concreto | `SportConnectApiService` |
 | Repositorio API | Definido | `ApiCourtRepository` y `ApiAuthRepository` |
-| Persistencia de cuentas, catálogo, reservas y sesiones de taller | Implementada | Room/SQLite |
+| Persistencia de cuentas, catálogo, reservas, talleres y partidas | Implementada | Room/SQLite |
 | Servicios externos de autenticación | Pendiente | no hay backend ni proveedor configurado |
-| Busco Equipo, aportes, asistencia e historial administrativo | Pendientes | están previstos en la especificación funcional |
+| Gestión completa de sedes, asistencia e historial administrativo | Pendientes | están previstos en la especificación funcional |
 
 ## 3. Arquitectura
 
@@ -83,7 +85,9 @@ Las pantallas son funciones composables:
 - `ExploreScreen`: consulta y filtrado del catálogo.
 - `CourtDetailScreen`: detalle, selección de día/franja y solicitud.
 - `WorkshopCatalogScreen`: catálogo, inscripción y formulario administrativo para crear o cerrar sesiones.
+- `CommunityGamesScreen`: exploración filtrable, publicación, inscripción, salida y cierre de convocatorias.
 - `ProfileScreen`: edición de nombre, teléfono, distrito, deportes y nivel por deporte.
+- `MyActivitiesScreen`: reservas, talleres y resumen de partidas propias o inscritas.
 
 La navegación es local y condicional; no utiliza Navigation Component ni un grafo de rutas.
 
@@ -101,7 +105,8 @@ Los casos de uso actuales incluyen:
 - búsqueda;
 - comprobación de disponibilidad;
 - solicitud de reserva;
-- consulta, creación, cierre e inscripción en sesiones de taller.
+- consulta, creación, cierre e inscripción en sesiones de taller;
+- publicación y gestión de partidas, participantes y aportes informativos.
 
 Las reglas de entrada se ejecutan en los casos de uso, mientras que el detalle de almacenamiento se delega a las implementaciones de repositorio.
 
@@ -111,19 +116,20 @@ Existen dos implementaciones de acceso a datos:
 
 1. `RoomSportConnectRepository` (seleccionado por la app)
 
-   - persiste catálogo, franjas, reservas, cuentas y preferencias deportivas en Room;
+   - persiste catálogo, franjas, reservas, talleres, sesiones, partidas y participantes en Room;
    - inicializa canchas y cuentas de demostración de deportista y administrador;
    - vuelve a comprobar la disponibilidad y crea la reserva dentro de una transacción;
    - almacena sesiones e inscripciones de taller y valida cupos y conflictos con reservas de cancha;
+   - crea partidas dentro de transacciones y controla las plazas, la identidad de sus participantes y la cancelación asociada a la reserva;
    - conserva rol, correo y documento al guardar el perfil;
    - guarda contraseñas con hash PBKDF2 y sal aleatoria.
 
 2. `InMemorySportConnectRepository`
 
-   - conserva cuentas, reservas y sesiones solo mientras la instancia vive;
+   - conserva cuentas, reservas, sesiones y partidas solo mientras la instancia vive;
    - contiene tres canchas de demostración;
    - protege el acceso concurrente con un bloqueo;
-   - aplica las reglas de cupos y conflictos de espacio para pruebas.
+   - aplica las reglas de talleres y partidas para pruebas.
 
 3. repositorios API
 
@@ -131,7 +137,7 @@ Existen dos implementaciones de acceso a datos:
    - `ApiAuthRepository`;
    - usan `SportConnectApiService` como frontera;
    - pueden sustituir al repositorio local al proporcionar una implementación HTTP real;
-   - todavía no implementan las operaciones de talleres, que informan el error mediante `RepositoryException`.
+   - todavía no implementan talleres ni Busco Equipo; estas operaciones informan el error mediante `RepositoryException`.
 
 El cliente HTTP no está implementado. `SportConnectApiService` es una interfaz suspendida preparada para Retrofit, Ktor o otro cliente compatible.
 
@@ -155,7 +161,7 @@ El cliente HTTP no está implementado. `SportConnectApiService` es una interfaz 
 | UI | Jetpack Compose |
 | Diseño visual | Material 3 |
 | Persistencia local | Room 2.7.2 sobre SQLite |
-| Esquema local | Room versión 4, con migraciones desde versiones 1, 2 y 3 |
+| Esquema local | Room versión 5, con migraciones desde versiones 1, 2, 3 y 4 |
 | Generación de código Room | KSP |
 | Compilación | Gradle Kotlin DSL 9.9.1 |
 | Android Gradle Plugin | 9.5.1 |
@@ -284,6 +290,12 @@ Los resultados pueden ser `CREATED`, `INVALID_DATA` o `ACCOUNT_ALREADY_REGISTERE
 
 `Workshop` contiene nombre, deporte, descripción, nivel, requisitos, instructor e importe por participante. `WorkshopSession` programa el taller en un espacio, fecha y horario, con capacidad y estado (`OPEN`, `CLOSED` o `CANCELLED`). Las inscripciones se guardan como actividades en la tabla de reservas para reutilizar titular, estados, comprobantes, cancelación y pase. Las sesiones gratuitas confirman la inscripción; las pagadas comienzan pendientes de comprobante.
 
+### 6.6. Partida de Busco Equipo
+
+`CommunityGame` vincula una convocatoria a una reserva de cancha confirmada. Hereda de esa reserva el espacio y el horario, y almacena nivel, descripción, cantidad de amigos confirmados, plazas abiertas, aporte fijo y estado (`OPEN`, `CLOSED` o `CANCELLED`). Los participantes que se unen desde la app se almacenan aparte, con su estado de membresía. El organizador y los amigos confirmados cuentan junto con las plazas publicadas al validar que no se supere la capacidad de la cancha.
+
+El importe de aporte es solo informativo: no se modifica después de publicar, no se cobran aportes y no se registran deudas.
+
 ## 7. Flujos técnicos
 
 ### 7.1. Inicio de aplicación
@@ -360,7 +372,19 @@ El QR de esta demo no valida el ingreso ni evita copias: no hay backend conectad
 
 La app no dispone de un flujo administrativo para cancelar sesiones, gestionar talleres como entidades separadas ni consultar una agenda completa del espacio.
 
-### 7.9. Recuperación
+### 7.9. Busco Equipo y aportes
+
+1. Un deportista selecciona una de sus reservas de cancha confirmadas y futuras.
+2. Al publicar define nivel, descripción, amigos ya confirmados, plazas abiertas y aporte fijo por persona.
+3. La publicación valida titularidad, capacidad total y que no exista otra partida para esa reserva.
+4. Otros deportistas pueden filtrar por deporte y texto, unirse sin aprobación si hay plazas o salir antes del inicio.
+5. El organizador puede cerrar la convocatoria; los participantes existentes se conservan y la reserva de cancha permanece confirmada.
+6. Cancelar la reserva cancela la partida y marca como canceladas las membresías activas.
+7. “Mis actividades” muestra el estado, el lugar, la fecha y el aporte informado; “Mis partidas” permite gestionar la convocatoria.
+
+Los aportes se acuerdan y cobran fuera de la app. No hay integración de pagos, chat ni notificaciones.
+
+### 7.10. Recuperación
 
 El prototipo acepta correo o documento y registra localmente la solicitud si la cuenta existe. No envía correo, no genera enlaces reales ni permite establecer una nueva contraseña.
 
@@ -378,6 +402,11 @@ El prototipo acepta correo o documento y registra localmente la solicitud si la 
 - la disponibilidad se consulta al abrir la pantalla y se vuelve a validar al solicitar.
 - las inscripciones activas ocupan cupos de la sesión; las sesiones cerradas continúan ocupando su espacio;
 - talleres y reservas de cancha comparten la comprobación de conflictos por espacio y horario.
+- solo el titular de una reserva confirmada y futura puede publicar una partida vinculada;
+- el organizador, los amigos confirmados y las plazas abiertas no pueden exceder la capacidad de la cancha;
+- las plazas de jugadores inscritos desde la app son únicas; salir antes del inicio libera el lugar;
+- cerrar la convocatoria no cancela la reserva; cancelar la reserva cancela la partida;
+- el aporte por persona queda fijo y es informativo, sin cobros ni deudas en la app.
 
 ## 9. Contrato HTTP preparado
 
@@ -471,11 +500,12 @@ La verificación local se ejecutó con el JDK completo incluido en Android Studi
 | `AuthUseCasesTest` | inicio de sesión por rol, registro duplicado, perfil y recuperación |
 | `ReservationRulesTest` | disponibilidad por cancha/estado, duplicados, vencimiento, comprobante, revisión y cancelación |
 | `WorkshopRulesTest` | cupos, duplicados, liberación de plazas, pago y autorización |
+| `CommunityGameRulesTest` | titularidad de publicación, capacidad, duplicados, salida, cierre y cancelación vinculada |
 | `ExploreScreenTest` | búsqueda, filtros por deporte y filtros por día |
 | `LocalPasswordHasherTest` | sal única y verificación de contraseña local |
 | `ExampleUnitTest` | prueba básica del módulo |
 
-`RoomSportConnectRepositoryTest` es una prueba instrumentada para verificar la siembra inicial, persistencia entre instancias, titular de reserva, roles demo, actualización de preferencias y reglas Room de cupos y conflicto de espacio. Requiere ejecutarse en un emulador o dispositivo.
+`RoomSportConnectRepositoryTest` es una prueba instrumentada para verificar la siembra inicial, persistencia entre instancias, titular de reserva, roles demo, talleres, partidas, membresías y reglas Room de cupos y cancelación vinculada. Requiere ejecutarse en un emulador o dispositivo.
 
 Las reglas de reserva verifican especialmente:
 
@@ -493,8 +523,9 @@ Se recomienda incorporar pruebas para:
 - rotación de orientación;
 - restauración del estado de Compose;
 - dobles solicitudes concurrentes en Room para la última disponibilidad;
+- altas concurrentes a la última plaza de una partida;
 - revisión, vencimiento y cancelación de reservas;
-- migración Room 3→4 sobre una base existente;
+- migración Room 4→5 sobre una base existente;
 - autenticación y autorización;
 - pruebas de pantalla en API mínima y objetivo;
 - integración end-to-end con backend.
@@ -505,7 +536,8 @@ Se recomienda incorporar pruebas para:
 - perfiles, deportes y niveles ya se guardan localmente, pero no hay recuperación real de contraseña ni sesión persistente;
 - la revisión de comprobantes solo está disponible para la cuenta administrativa precargada; no existe administración de sedes;
 - los talleres y sus inscripciones locales no cuentan con API ni sincronización entre dispositivos;
-- Busco Equipo, aportes, asistencia, validación de ingreso y restricciones siguen pendientes;
+- Busco Equipo y los aportes son locales; no hay pagos, chat, notificaciones ni sincronización entre dispositivos;
+- asistencia, validación de ingreso y restricciones siguen pendientes;
 - no existe backend real;
 - la cuenta de demostración es local y no equivale a autenticación segura entre dispositivos;
 - no se envían correos de recuperación;
@@ -523,9 +555,8 @@ Estas limitaciones deben presentarse claramente en demostraciones públicas.
 
 La demo se completará primero sin backend:
 
-1. publicación y participación en Busco Equipo y gestión de aportes;
-2. panel administrativo de sedes, asistencia, cancelaciones e historial;
-3. ampliar pruebas instrumentadas de flujos y migraciones Room;
-4. considerar backend/API solo después de disponer de contrato y tiempo.
+1. panel administrativo de sedes, agenda, asistencia, cancelaciones e historial;
+2. ampliar pruebas instrumentadas de concurrencia y migraciones Room;
+3. considerar backend/API solo después de disponer de contrato y tiempo.
 
 Se recomienda usar ViewModels o un equivalente de estado Compose cuando se incorporen operaciones mayores. Un ViewModel permitiría conservar mejor el estado fuera de las propias funciones composables y facilitaría pruebas.
