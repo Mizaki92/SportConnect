@@ -111,6 +111,26 @@ interface SportConnectDao {
 
     @Query(
         """
+        SELECT a.reservationId, a.attendeeEmail, a.recordedAtEpochMillis,
+               r.activityType, r.activityName, r.ownerEmail, r.date, r.startMinutes
+        FROM attendance_records AS a
+        INNER JOIN reservations AS r ON r.id = a.reservationId
+        WHERE a.attendeeEmail = :email AND a.attendeeEmail = r.ownerEmail
+          AND a.status = 'ABSENT'
+          AND r.activityType IN ('COURT', 'WORKSHOP')
+          AND (
+              r.activityType != 'COURT' OR NOT EXISTS (
+                  SELECT 1 FROM attendance_records AS presence
+                  WHERE presence.reservationId = r.id AND presence.status = 'PRESENT'
+              )
+          )
+        ORDER BY a.recordedAtEpochMillis, a.reservationId
+        """
+    )
+    suspend fun getAbsencePolicyRows(email: String): List<AbsencePolicyRow>
+
+    @Query(
+        """
         SELECT * FROM attendance_records
         WHERE reservationId = :reservationId AND attendeeEmail = :attendeeEmail
         LIMIT 1
@@ -344,4 +364,15 @@ data class CommunityGameParticipantWithAccount(
     val firstName: String,
     val lastName: String,
     val district: String
+)
+
+data class AbsencePolicyRow(
+    val reservationId: Long,
+    val attendeeEmail: String,
+    val recordedAtEpochMillis: Long,
+    val activityType: String,
+    val activityName: String,
+    val ownerEmail: String,
+    val date: String,
+    val startMinutes: Int
 )

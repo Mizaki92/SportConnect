@@ -12,6 +12,7 @@ import com.grupo2.sportconnect.domain.repository.CourtRepository
 import com.grupo2.sportconnect.domain.repository.CommunityGameRepository
 import com.grupo2.sportconnect.domain.repository.WorkshopRepository
 import com.grupo2.sportconnect.domain.repository.VenueAdminRepository
+import com.grupo2.sportconnect.domain.repository.ParticipationRestrictionRepository
 import com.grupo2.sportconnect.domain.usecase.GetCourtsUseCase
 import com.grupo2.sportconnect.domain.usecase.GetMyReservationsUseCase
 import com.grupo2.sportconnect.domain.usecase.GetPendingReceiptReviewsUseCase
@@ -51,6 +52,7 @@ import com.grupo2.sportconnect.domain.usecase.GetSpaceBlocksUseCase
 import com.grupo2.sportconnect.domain.usecase.CreateSpaceBlockUseCase
 import com.grupo2.sportconnect.domain.usecase.RemoveSpaceBlockUseCase
 import com.grupo2.sportconnect.domain.usecase.UpdateCourtCapacityUseCase
+import com.grupo2.sportconnect.domain.usecase.GetParticipationStatusUseCase
 
 class SportConnectContainer private constructor(
     val demoCredentialsHint: String?,
@@ -92,7 +94,8 @@ class SportConnectContainer private constructor(
     val getSpaceBlocks: GetSpaceBlocksUseCase,
     val createSpaceBlock: CreateSpaceBlockUseCase,
     val removeSpaceBlock: RemoveSpaceBlockUseCase,
-    val updateCourtCapacity: UpdateCourtCapacityUseCase
+    val updateCourtCapacity: UpdateCourtCapacityUseCase,
+    val getParticipationStatus: GetParticipationStatusUseCase
 ) {
     companion object {
         fun createDemo(context: Context): SportConnectContainer {
@@ -104,6 +107,7 @@ class SportConnectContainer private constructor(
                 workshopRepository = repository,
                 communityGameRepository = repository,
                 venueAdminRepository = repository,
+                participationRestrictionRepository = repository,
                 authRepository = repository,
                 demoCredentialsHint = "Deportista: ${InMemorySportConnectRepository.DEMO_EMAIL} · " +
                     "${InMemorySportConnectRepository.DEMO_PASSWORD}\n" +
@@ -119,6 +123,7 @@ class SportConnectContainer private constructor(
                 workshopRepository = repository,
                 communityGameRepository = repository,
                 venueAdminRepository = repository,
+                participationRestrictionRepository = repository,
                 authRepository = ApiAuthRepository(apiService),
                 demoCredentialsHint = null
             )
@@ -129,6 +134,7 @@ class SportConnectContainer private constructor(
             workshopRepository: WorkshopRepository,
             communityGameRepository: CommunityGameRepository,
             venueAdminRepository: VenueAdminRepository,
+            participationRestrictionRepository: ParticipationRestrictionRepository,
             authRepository: AuthRepository,
             demoCredentialsHint: String?
         ): SportConnectContainer {
@@ -174,7 +180,10 @@ class SportConnectContainer private constructor(
                 getSpaceBlocks = GetSpaceBlocksUseCase(venueAdminRepository),
                 createSpaceBlock = CreateSpaceBlockUseCase(venueAdminRepository),
                 removeSpaceBlock = RemoveSpaceBlockUseCase(venueAdminRepository),
-                updateCourtCapacity = UpdateCourtCapacityUseCase(venueAdminRepository)
+                updateCourtCapacity = UpdateCourtCapacityUseCase(venueAdminRepository),
+                getParticipationStatus = GetParticipationStatusUseCase(
+                    participationRestrictionRepository
+                )
             )
         }
     }

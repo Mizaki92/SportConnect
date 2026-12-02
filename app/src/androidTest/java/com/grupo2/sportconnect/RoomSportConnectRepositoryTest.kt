@@ -9,6 +9,7 @@ import com.grupo2.sportconnect.data.repository.RoomSportConnectRepository
 import com.grupo2.sportconnect.domain.model.ReservationRequest
 import com.grupo2.sportconnect.domain.model.ReservationStatus
 import com.grupo2.sportconnect.domain.model.SpaceBlockDraft
+import com.grupo2.sportconnect.domain.repository.RepositoryException
 import com.grupo2.sportconnect.domain.model.AthleteRegistration
 import com.grupo2.sportconnect.domain.model.CommunityGameDraft
 import com.grupo2.sportconnect.domain.model.CommunityGameStatus
@@ -487,6 +488,208 @@ class RoomSportConnectRepositoryTest {
         )
         assertEquals(0, repository.getOpenCommunityGames().single().availablePlaces)
         assertFalse(repository.joinCommunityGame(game.id, "capacidad-room@example.com"))
+    }
+
+    @Test
+    fun attendanceRestrictionsAreDerivedFromRoomAndRecalculatedAfterCorrection() = runBlocking {
+        val clock = MutableClock(Instant.parse("2030-04-07T12:00:00Z"))
+        val repository = RoomSportConnectRepository(database, clock = clock)
+        val court = repository.getCourts().first { it.hourlyPricePEN == 0 }
+        val slot = court.scheduleByDay.values.flatten().first {
+            it.availability == SlotAvailability.AVAILABLE
+        }
+        val dates = listOf(LocalDate.of(2030, 5, 1), LocalDate.of(2030, 5, 3))
+        val reservations = dates.map { date ->
+            assertTrue(
+                repository.requestReservation(
+                    ReservationRequest(court, "Hoy", date, slot),
+                    InMemorySportConnectRepository.DEMO_EMAIL
+                )
+            )
+            repository.getMyReservations(InMemorySportConnectRepository.DEMO_EMAIL)
+                .single { it.date == date }
+        }
+        reservations.forEach { reservation ->
+            val activityEnd = reservation.date.atStartOfDay()
+                .plusMinutes(reservation.endMinutes.toLong())
+                .atZone(ZoneId.of("America/Lima"))
+                .toInstant()
+            clock.set(activityEnd.plusSeconds(1))
+            assertTrue(
+                repository.closeAttendance(
+                    InMemorySportConnectRepository.DEMO_ADMIN_EMAIL,
+                    reservation.id
+                )
+            )
+        }
+
+        @Test
+        fun usedCommunityGameReservationDoesNotRestrictOwnerOrPlayers() = runBlocking {
+            val clock = MutableClock(Instant.parse("2030-04-07T12:00:00Z"))
+            val repository = RoomSportConnectRepository(database, clock = clock)
+            val court = repository.getCourts().first { it.hourlyPricePEN == 0 }
+            val slot = court.scheduleByDay.values.flatten().first {
+                it.availability == SlotAvailability.AVAILABLE
+            }
+            val date = LocalDate.of(2030, 4, 20)
+            assertTrue(
+                repository.requestReservation(
+                    ReservationRequest(court, "Hoy", date, slot),
+                    InMemorySportConnectRepository.DEMO_EMAIL
+                )
+            )
+            val reservation = repository.getMyReservations(
+                InMemorySportConnectRepository.DEMO_EMAIL
+            ).single()
+            assertTrue(
+                repository.registerAthlete(
+                    AthleteRegistration(
+                        firstName = "Participante",
+                        lastName = "Presente",
+                        document = "12345681",
+                        phone = "900000006",
+                        email = "presente-room@example.com",
+                        district = "Lima",
+                        password = "Sport123",
+                        confirmation = "Sport123",
+                        termsAccepted = true
+                    )
+                )
+            )
+            assertTrue(
+                repository.createCommunityGame(
+                    CommunityGameDraft(
+                        reservationId = reservation.id,
+                        level = "Inicial",
+                        description = "Reserva utilizada",
+                        confirmedFriends = 0,
+                        openSlots = 1,
+                        contributionPEN = 0
+                    ),
+                    InMemorySportConnectRepository.DEMO_EMAIL
+                )
+            )
+            val game = repository.getOpenCommunityGames().single()
+            assertTrue(repository.joinCommunityGame(game.id, "presente-room@example.com"))
+            clock.set(
+                date.atStartOfDay()
+                    .plusMinutes(slot.startMinutes.toLong())
+                    .atZone(ZoneId.of("America/Lima"))
+                    .toInstant()
+                    .minusSeconds(15 * 60L)
+            )
+            assertTrue(
+                repository.recordManualAttendance(
+                    InMemorySportConnectRepository.DEMO_ADMIN_EMAIL,
+                    reservation.id,
+                    "presente-room@example.com",
+                    "Asistencia de participante"
+                )
+            )
+            clock.set(
+                date.atStartOfDay()
+                    .plusMinutes(slot.endMinutes.toLong())
+                    .atZone(ZoneId.of("America/Lima"))
+                    .toInstant()
+                    .plusSeconds(1)
+            )
+            assertTrue(
+                repository.closeAttendance(
+                    InMemorySportConnectRepository.DEMO_ADMIN_EMAIL,
+                    reservation.id
+                )
+            )
+
+            assertTrue(
+                repository.getParticipationStatus(InMemorySportConnectRepository.DEMO_EMAIL)
+                    .recentNoShows.isEmpty()
+            )
+            assertTrue(
+                repository.getParticipationStatus("presente-room@example.com")
+                    .recentNoShows.isEmpty()
+            )
+        }
+
+        val status = repository.getParticipationStatus(InMemorySportConnectRepository.DEMO_EMAIL)
+        assertEquals(2, status.recentNoShows.size)
+        assertEquals(clock.millis() + 7L * 24 * 60 * 60 * 1000, status.latestRestriction?.expiresAtEpochMillis)
+        try {
+            repository.enrollWorkshopSession(
+                repository.getWorkshopSessions().first().id,
+                InMemorySportConnectRepository.DEMO_EMAIL
+            )
+            throw AssertionError("Expected the active restriction to prevent enrollment")
+        } catch (exception: RepositoryException) {
+            assertTrue(exception.userMessage.contains("No puedes crear reservas"))
+        }
+        assertTrue(
+            repository.registerAthlete(
+                AthleteRegistration(
+                    firstName = "Organizador",
+                    lastName = "Invitado",
+                    document = "12345680",
+                    phone = "900000005",
+                    email = "organizador-room@example.com",
+                    district = "Lima",
+                    password = "Sport123",
+                    confirmation = "Sport123",
+                    termsAccepted = true
+                )
+            )
+        )
+        val groupReservationRequest = ReservationRequest(
+            court,
+            "Hoy",
+            LocalDate.of(2030, 5, 20),
+            slot
+        )
+        assertTrue(
+            repository.requestReservation(
+                groupReservationRequest,
+                "organizador-room@example.com"
+            )
+        )
+        val groupReservation = repository.getMyReservations("organizador-room@example.com").single()
+        assertTrue(
+            repository.createCommunityGame(
+                CommunityGameDraft(
+                    reservationId = groupReservation.id,
+                    level = "Inicial",
+                    description = "Prueba de inscripción restringida",
+                    confirmedFriends = 0,
+                    openSlots = 1,
+                    contributionPEN = 0
+                ),
+                "organizador-room@example.com"
+            )
+        )
+        try {
+            repository.joinCommunityGame(
+                repository.getOpenCommunityGames().single().id,
+                InMemorySportConnectRepository.DEMO_EMAIL
+            )
+            throw AssertionError("Expected the active restriction to prevent joining a game")
+        } catch (exception: RepositoryException) {
+            assertTrue(exception.userMessage.contains("No puedes crear reservas"))
+        }
+
+        assertTrue(
+            repository.correctAttendance(
+                InMemorySportConnectRepository.DEMO_ADMIN_EMAIL,
+                reservations.first().id,
+                InMemorySportConnectRepository.DEMO_EMAIL,
+                AttendanceStatus.PRESENT,
+                "Corrección instrumentada"
+            )
+        )
+        val correctedStatus =
+            repository.getParticipationStatus(InMemorySportConnectRepository.DEMO_EMAIL)
+        assertEquals(1, correctedStatus.recentNoShows.size)
+        assertEquals(null, correctedStatus.latestRestriction)
+        assertTrue(
+            repository.getAttendanceAudit(InMemorySportConnectRepository.DEMO_ADMIN_EMAIL)
+                .any { it.action == "ATTENDANCE_CORRECTION" }
+        )
     }
 
     private class MutableClock(private var current: Instant) : Clock() {

@@ -17,6 +17,8 @@ import com.grupo2.sportconnect.domain.model.PasswordRecoveryRequest
 import com.grupo2.sportconnect.domain.model.Reservation
 import com.grupo2.sportconnect.domain.model.ReservationRequest
 import com.grupo2.sportconnect.domain.model.ReservationStatus
+import com.grupo2.sportconnect.domain.model.NoShowIncident
+import com.grupo2.sportconnect.domain.model.ParticipationStatus
 import com.grupo2.sportconnect.domain.model.SpaceBlock
 import com.grupo2.sportconnect.domain.model.SpaceBlockDraft
 import com.grupo2.sportconnect.domain.model.RecoveryIdentifierType
@@ -38,9 +40,11 @@ import com.grupo2.sportconnect.domain.repository.AuthRepository
 import com.grupo2.sportconnect.domain.repository.CourtRepository
 import com.grupo2.sportconnect.domain.repository.CommunityGameRepository
 import com.grupo2.sportconnect.domain.repository.RepositoryException
+import com.grupo2.sportconnect.domain.repository.ParticipationRestrictionRepository
 import com.grupo2.sportconnect.domain.repository.VenueAdminRepository
 import com.grupo2.sportconnect.domain.repository.WorkshopRepository
 import com.grupo2.sportconnect.domain.usecase.IsReservationAvailableUseCase
+import com.grupo2.sportconnect.domain.usecase.NoShowRestrictionPolicy
 import java.time.Clock
 import java.time.LocalDate
 import java.time.ZoneId
@@ -51,7 +55,7 @@ class InMemorySportConnectRepository(
         IsReservationAvailableUseCase(),
     private val clock: Clock = Clock.systemUTC()
 ) : CourtRepository, AuthRepository, WorkshopRepository, CommunityGameRepository,
-    VenueAdminRepository {
+    VenueAdminRepository, ParticipationRestrictionRepository {
     private val lock = Any()
     private val courts = demoCourts().toMutableList()
     private val reservations = mutableListOf<Reservation>()
@@ -214,6 +218,9 @@ class InMemorySportConnectRepository(
             val game = stored.game
             val reservation = reservations.firstOrNull { it.id == game.reservationId }
             val account = accounts[normalizedEmail]
+            if (account?.profile?.role == UserRole.ATHLETE) {
+                ensureNotRestricted(normalizedEmail, clock.millis())
+            }
             if (account?.profile?.role != UserRole.ATHLETE ||
                 game.status != CommunityGameStatus.OPEN ||
                 reservation?.status != ReservationStatus.CONFIRMED ||
@@ -334,6 +341,9 @@ class InMemorySportConnectRepository(
             val normalizedEmail = ownerEmail.trim().lowercase()
             val account = accounts[normalizedEmail]
             val session = workshopSessions.firstOrNull { it.id == sessionId }
+            if (account?.profile?.role == UserRole.ATHLETE) {
+                ensureNotRestricted(normalizedEmail, clock.millis())
+            }
             if (account?.profile?.role != UserRole.ATHLETE ||
                 session == null ||
                 session.status != WorkshopSessionStatus.OPEN ||
@@ -471,6 +481,15 @@ class InMemorySportConnectRepository(
         synchronized(lock) {
             requireVenueAdmin(adminEmail)
             attendanceAudit.sortedByDescending(AttendanceAuditEntry::createdAtEpochMillis)
+        }
+
+    override suspend fun getParticipationStatus(email: String): ParticipationStatus =
+        synchronized(lock) {
+            val normalizedEmail = email.trim().lowercase()
+            if (accounts[normalizedEmail] == null) {
+                throw RepositoryException("No se encontró una cuenta para consultar las inasistencias.")
+            }
+            calculateParticipationStatus(normalizedEmail, clock.millis())
         }
 
     override suspend fun checkInWithPass(
@@ -841,8 +860,9 @@ class InMemorySportConnectRepository(
             val normalizedEmail = ownerEmail.trim().lowercase()
             val now = clock.millis()
             val activityStart = request.activityStartEpochMillis()
-            if (accounts[normalizedEmail] == null || activityStart <= now ||
-                spaceBlocks.any { block ->
+            if (accounts[normalizedEmail] == null) return@synchronized false
+            ensureNotRestricted(normalizedEmail, now)
+            if (activityStart <= now || spaceBlocks.any { block ->
                     block.isActive && block.courtName == request.court.name &&
                         block.date == request.date &&
                         intervalsOverlap(
@@ -1036,6 +1056,46 @@ class InMemorySportConnectRepository(
             reason = reason,
             createdAtEpochMillis = clock.millis()
         )
+    }
+
+    private fun ensureNotRestricted(email: String, nowEpochMillis: Long) {
+        calculateParticipationStatus(email, nowEpochMillis)
+            .activeRestrictionAt(nowEpochMillis)
+            ?.let { throw RepositoryException(it.userMessage()) }
+    }
+
+    private fun calculateParticipationStatus(
+        email: String,
+        nowEpochMillis: Long
+    ): ParticipationStatus {
+        val absences = attendanceRecords.mapNotNull { (key, attendance) ->
+            if (key.second != email || attendance.status != AttendanceStatus.ABSENT) {
+                return@mapNotNull null
+            }
+            val reservation = reservations.firstOrNull { it.id == key.first }
+                ?: return@mapNotNull null
+            if (reservation.ownerEmail != email ||
+                reservation.activityType !in setOf(ActivityType.COURT, ActivityType.WORKSHOP)
+            ) {
+                return@mapNotNull null
+            }
+            if (reservation.activityType == ActivityType.COURT &&
+                attendanceRecords.any { (recordKey, record) ->
+                    recordKey.first == reservation.id &&
+                        record.status == AttendanceStatus.PRESENT
+                }
+            ) {
+                return@mapNotNull null
+            }
+            NoShowIncident(
+                reservationId = reservation.id,
+                activityName = reservation.activityName,
+                activityDate = reservation.date,
+                activityStartMinutes = reservation.startMinutes,
+                confirmedAtEpochMillis = attendance.recordedAtEpochMillis
+            )
+        }
+        return NoShowRestrictionPolicy.evaluate(absences, nowEpochMillis)
     }
 
     private fun closeReservationAttendance(

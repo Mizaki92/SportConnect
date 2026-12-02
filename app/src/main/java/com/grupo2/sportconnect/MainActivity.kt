@@ -84,6 +84,7 @@ class MainActivity : ComponentActivity() {
                             profile = profile,
                             getMyReservations = container.getMyReservations,
                             getMyCommunityGames = container.getMyCommunityGames,
+                            getParticipationStatus = container.getParticipationStatus,
                             submitReceipt = container.submitReservationReceipt,
                             cancelReservation = container.cancelReservation,
                             onCommunityGamesClick = { destination = "community-games" },

@@ -57,11 +57,13 @@ import com.grupo2.sportconnect.domain.model.CommunityGameStatus
 import com.grupo2.sportconnect.domain.model.GameMembershipStatus
 import com.grupo2.sportconnect.domain.model.ReservationStatus
 import com.grupo2.sportconnect.domain.model.ActivityType
+import com.grupo2.sportconnect.domain.model.ParticipationStatus
 import com.grupo2.sportconnect.domain.model.UserProfile
 import com.grupo2.sportconnect.domain.model.activityStartEpochMillis
 import com.grupo2.sportconnect.domain.repository.RepositoryException
 import com.grupo2.sportconnect.domain.usecase.CancelReservationUseCase
 import com.grupo2.sportconnect.domain.usecase.GetMyReservationsUseCase
+import com.grupo2.sportconnect.domain.usecase.GetParticipationStatusUseCase
 import com.grupo2.sportconnect.domain.usecase.GetMyCommunityGamesUseCase
 import com.grupo2.sportconnect.domain.usecase.GetPendingReceiptReviewsUseCase
 import com.grupo2.sportconnect.domain.usecase.ReviewReservationReceiptUseCase
@@ -80,6 +82,7 @@ internal fun MyActivitiesScreen(
     profile: UserProfile,
     getMyReservations: GetMyReservationsUseCase,
     getMyCommunityGames: GetMyCommunityGamesUseCase,
+    getParticipationStatus: GetParticipationStatusUseCase,
     submitReceipt: SubmitReservationReceiptUseCase,
     cancelReservation: CancelReservationUseCase,
     onCommunityGamesClick: () -> Unit,
@@ -89,6 +92,7 @@ internal fun MyActivitiesScreen(
     val scope = rememberCoroutineScope()
     var reservations by remember { mutableStateOf(emptyList<Reservation>()) }
     var communityGames by remember { mutableStateOf(emptyList<CommunityGame>()) }
+    var participationStatus by remember { mutableStateOf<ParticipationStatus?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
     var receiptReservationId by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -97,6 +101,7 @@ internal fun MyActivitiesScreen(
         try {
             reservations = getMyReservations(profile.email)
             communityGames = getMyCommunityGames(profile.email)
+            participationStatus = getParticipationStatus(profile.email)
             error = null
         } catch (exception: RepositoryException) {
             error = exception.userMessage
@@ -132,9 +137,17 @@ internal fun MyActivitiesScreen(
         }
     }
 
-    LaunchedEffect(profile.email, getMyReservations, getMyCommunityGames) { refresh() }
+    LaunchedEffect(
+        profile.email,
+        getMyReservations,
+        getMyCommunityGames,
+        getParticipationStatus
+    ) { refresh() }
 
     WorkflowScaffold(title = "Mis actividades", onBack = onBack) {
+        participationStatus?.let { status ->
+            ParticipationStatusCard(status)
+        }
         if (error != null) {
             WorkflowMessage(error!!)
         }
@@ -560,6 +573,52 @@ private fun WorkflowMessage(text: String) {
         shape = RoundedCornerShape(12.dp)
     ) {
         Text(text, modifier = Modifier.padding(12.dp), color = MaterialTheme.colorScheme.onErrorContainer)
+    }
+}
+
+@Composable
+private fun ParticipationStatusCard(status: ParticipationStatus) {
+    val now = System.currentTimeMillis()
+    val activeRestriction = status.activeRestrictionAt(now)
+    if (status.recentNoShows.isEmpty() && activeRestriction == null) return
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = if (activeRestriction != null) {
+                MaterialTheme.colorScheme.errorContainer
+            } else {
+                MaterialTheme.colorScheme.secondaryContainer
+            }
+        )
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text("Asistencia e inasistencias", fontWeight = FontWeight.Bold)
+            Text("Inasistencias confirmadas en los últimos 30 días: ${status.recentNoShows.size}")
+            status.recentNoShows.forEach { incident ->
+                Text(
+                    "• ${incident.activityName} · " +
+                        "${incident.activityDate.format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))} · " +
+                        "confirmada ${formatDeadline(incident.confirmedAtEpochMillis)}"
+                )
+            }
+            when {
+                activeRestriction != null -> Text(
+                    activeRestriction.userMessage(),
+                    color = MaterialTheme.colorScheme.onErrorContainer
+                )
+                status.recentNoShows.size >= 2 &&
+                    status.latestRestriction != null -> Text(
+                    "La restricción por las inasistencias anteriores terminó " +
+                        "${formatDeadline(status.latestRestriction.expiresAtEpochMillis)}. " +
+                        "Estas mismas incidencias no activan otra."
+                )
+                else -> Text("No tienes una restricción activa.")
+            }
+        }
     }
 }
 

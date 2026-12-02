@@ -9,6 +9,7 @@ import com.grupo2.sportconnect.domain.model.Court
 import com.grupo2.sportconnect.domain.model.CommunityGame
 import com.grupo2.sportconnect.domain.model.CommunityGameDraft
 import com.grupo2.sportconnect.domain.model.PasswordRecoveryRequest
+import com.grupo2.sportconnect.domain.model.ParticipationStatus
 import com.grupo2.sportconnect.domain.model.Reservation
 import com.grupo2.sportconnect.domain.model.ReservationRequest
 import com.grupo2.sportconnect.domain.model.SpaceBlock
@@ -20,12 +21,14 @@ import com.grupo2.sportconnect.domain.repository.AuthRepository
 import com.grupo2.sportconnect.domain.repository.CourtRepository
 import com.grupo2.sportconnect.domain.repository.CommunityGameRepository
 import com.grupo2.sportconnect.domain.repository.RepositoryException
+import com.grupo2.sportconnect.domain.repository.ParticipationRestrictionRepository
 import com.grupo2.sportconnect.domain.repository.WorkshopRepository
 import com.grupo2.sportconnect.domain.repository.VenueAdminRepository
 
 class ApiCourtRepository(
     private val apiService: SportConnectApiService
-) : CourtRepository, WorkshopRepository, CommunityGameRepository, VenueAdminRepository {
+) : CourtRepository, WorkshopRepository, CommunityGameRepository, VenueAdminRepository,
+    ParticipationRestrictionRepository {
     override suspend fun getCourts(): List<Court> = apiService.getCourts()
     override suspend fun getReservations(): List<Reservation> = apiService.getReservations()
     override suspend fun getMyReservations(ownerEmail: String): List<Reservation> =
@@ -165,6 +168,9 @@ class ApiCourtRepository(
         capacity: Int
     ): Boolean =
         throw RepositoryException("La gestión de capacidad requiere soporte del servicio remoto.")
+
+    override suspend fun getParticipationStatus(email: String): ParticipationStatus =
+        throw RepositoryException("Las inasistencias requieren soporte del servicio remoto.")
 }
 
 class ApiAuthRepository(

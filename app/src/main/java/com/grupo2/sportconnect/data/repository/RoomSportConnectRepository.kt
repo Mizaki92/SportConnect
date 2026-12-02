@@ -38,6 +38,8 @@ import com.grupo2.sportconnect.domain.model.RecoveryIdentifierType
 import com.grupo2.sportconnect.domain.model.Reservation
 import com.grupo2.sportconnect.domain.model.ReservationRequest
 import com.grupo2.sportconnect.domain.model.ReservationStatus
+import com.grupo2.sportconnect.domain.model.NoShowIncident
+import com.grupo2.sportconnect.domain.model.ParticipationStatus
 import com.grupo2.sportconnect.domain.model.SlotAvailability
 import com.grupo2.sportconnect.domain.model.SpaceBlock
 import com.grupo2.sportconnect.domain.model.SpaceBlockDraft
@@ -57,9 +59,11 @@ import com.grupo2.sportconnect.domain.repository.AuthRepository
 import com.grupo2.sportconnect.domain.repository.CourtRepository
 import com.grupo2.sportconnect.domain.repository.CommunityGameRepository
 import com.grupo2.sportconnect.domain.repository.RepositoryException
+import com.grupo2.sportconnect.domain.repository.ParticipationRestrictionRepository
 import com.grupo2.sportconnect.domain.repository.VenueAdminRepository
 import com.grupo2.sportconnect.domain.repository.WorkshopRepository
 import com.grupo2.sportconnect.domain.usecase.IsReservationAvailableUseCase
+import com.grupo2.sportconnect.domain.usecase.NoShowRestrictionPolicy
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.Dispatchers
@@ -75,7 +79,7 @@ class RoomSportConnectRepository(
         IsReservationAvailableUseCase(),
     private val clock: Clock = Clock.systemUTC()
 ) : CourtRepository, AuthRepository, WorkshopRepository, CommunityGameRepository,
-    VenueAdminRepository {
+    VenueAdminRepository, ParticipationRestrictionRepository {
     private val dao = database.sportConnectDao()
     private val initializationMutex = Mutex()
     @Volatile
@@ -109,6 +113,15 @@ class RoomSportConnectRepository(
                 }
             )
         }
+    }
+
+    override suspend fun getParticipationStatus(email: String): ParticipationStatus {
+        initializeIfNeeded()
+        val normalizedEmail = email.trim().lowercase()
+        if (normalizedEmail.isBlank() || dao.getAccountByEmail(normalizedEmail) == null) {
+            throw RepositoryException("No se encontró una cuenta para consultar las inasistencias.")
+        }
+        return calculateParticipationStatus(normalizedEmail, clock.millis())
     }
 
     override suspend fun getReservations(): List<Reservation> {
@@ -698,6 +711,9 @@ class RoomSportConnectRepository(
             val account = dao.getAccountByEmail(normalizedEmail)
             val existingMembership = dao.getCommunityGameMembership(gameId, normalizedEmail)
             val court = dao.getCourt(reservation.courtName)
+            if (account?.role == UserRole.ATHLETE.name) {
+                ensureNotRestricted(normalizedEmail, now)
+            }
             if (account?.role != UserRole.ATHLETE.name ||
                 game.status != CommunityGameStatus.OPEN.name ||
                 reservation.status != ReservationStatus.CONFIRMED.name ||
@@ -786,6 +802,7 @@ class RoomSportConnectRepository(
             if (normalizedEmail.isBlank() || dao.getAccountByEmail(normalizedEmail) == null) {
                 return@withTransaction false
             }
+            ensureNotRestricted(normalizedEmail, now)
             val activityStart = request.activityStartEpochMillis()
             if (activityStart <= now) return@withTransaction false
             if (dao.getOverlappingSpaceBlock(
@@ -891,6 +908,7 @@ class RoomSportConnectRepository(
             dao.expireReservations(now)
             val account = dao.getAccountByEmail(normalizedEmail)
             if (account?.role != UserRole.ATHLETE.name) return@withTransaction false
+            ensureNotRestricted(normalizedEmail, now)
             val row = dao.getWorkshopSession(sessionId) ?: return@withTransaction false
             val session = row.session
             val workshop = row.workshop
@@ -1219,6 +1237,33 @@ class RoomSportConnectRepository(
                 }
             )
         }
+    }
+
+    private suspend fun ensureNotRestricted(email: String, nowEpochMillis: Long) {
+        calculateParticipationStatus(email, nowEpochMillis)
+            .activeRestrictionAt(nowEpochMillis)
+            ?.let { throw RepositoryException(it.userMessage()) }
+    }
+
+    private suspend fun calculateParticipationStatus(
+        email: String,
+        nowEpochMillis: Long
+    ): ParticipationStatus {
+        val absences = dao.getAbsencePolicyRows(email).mapNotNull { row ->
+            if (row.attendeeEmail != row.ownerEmail ||
+                row.activityType !in setOf(ActivityType.COURT.name, ActivityType.WORKSHOP.name)
+            ) {
+                return@mapNotNull null
+            }
+            NoShowIncident(
+                reservationId = row.reservationId,
+                activityName = row.activityName,
+                activityDate = LocalDate.parse(row.date),
+                activityStartMinutes = row.startMinutes,
+                confirmedAtEpochMillis = row.recordedAtEpochMillis
+            )
+        }
+        return NoShowRestrictionPolicy.evaluate(absences, nowEpochMillis)
     }
 
     private suspend fun requireVenueAdmin(email: String) {

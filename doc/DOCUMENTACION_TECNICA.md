@@ -50,14 +50,15 @@ El alcance implementado en el repositorio es un prototipo local. La app usa Room
 | Agenda y asistencia administrativa | Agenda por sede/fecha, validación de QR desde imagen, asistencia manual, cierres y correcciones auditadas | `VenueAdminScreen`, `VenueAdminRepository` |
 | Cancelación por sede | Cancela reservas o sesiones futuras con motivo, invalida pases y actualiza partidas ligadas | `RoomSportConnectRepository`, `InMemorySportConnectRepository` |
 | Edición de capacidad y bloqueos horarios fechados | Implementada localmente; bloquea reservas y sesiones, cancela actividades afectadas e invalida pases | `VenueAdminScreen`, Room y repositorio en memoria |
-| Alta/edición de canchas y franjas, asignación de sedes y restricciones por inasistencia | Pendiente | RN12–RN14 y administración de catálogo aún no están cubiertos |
+| Restricciones por inasistencia y recálculo por corrección | Implementadas localmente; el repositorio calcula la ventana a partir de asistencias auditadas | Room y repositorio en memoria |
+| Alta/edición de canchas y franjas, asignación de sedes | Pendiente | administración de catálogo y asignaciones aún no están cubiertas |
 | Interfaz con Jetpack Compose | Implementada | paquetes `ui` y `ui.theme` |
 | Contrato de backend HTTP | Definido, sin cliente concreto | `SportConnectApiService` |
 | Repositorio API | Definido | `ApiCourtRepository` y `ApiAuthRepository` |
 | Persistencia de cuentas, catálogo, reservas, talleres, partidas, asistencia y bloqueos | Implementada | Room/SQLite |
 | Servicios externos de autenticación | Pendiente | no hay backend ni proveedor configurado |
 | Asignación de administradores a sedes y gestión de espacios/horarios | Pendientes | el administrador demo ve todas las sedes locales |
-| Restricciones automáticas por inasistencia | Pendientes | los cierres registran ausencias, pero aún no bloquean nuevas reservas o inscripciones |
+| Restricciones automáticas por inasistencia | Implementadas localmente | dos ausencias válidas en 30 días bloquean nuevas reservas e inscripciones por siete días |
 
 ## 3. Arquitectura
 
@@ -394,10 +395,10 @@ La demo valida el QR localmente al seleccionar una imagen en el dispositivo admi
 2. Se puede filtrar por sede sembrada y por hoy/todas las fechas; la revisión de comprobantes queda accesible desde el panel.
 3. “Leer QR de imagen” permite elegir una captura/imagen del pase. El repositorio comprueba token, sede seleccionada, estado confirmado, ventana de uso y que no exista una llegada previa.
 4. El administrador puede registrar una llegada individual desde la lista autorizada con motivo. Las correcciones requieren motivo y se guardan en `attendance_audit` con actor e instante.
-5. Después del fin de la actividad, cerrar asistencia marca como ausentes los responsables/inscritos confirmados sin llegada. Jugadores registrados en Busco Equipo también pueden aparecer en la lista, pero sus ausencias no generan sanciones automáticas.
+5. Después del fin de la actividad, cerrar asistencia marca como ausentes los responsables/inscritos confirmados sin llegada. Dos ausencias válidas confirmadas dentro de 30 días restringen reservas, inscripciones de talleres y uniones a partidas por siete días desde la segunda confirmación. Las ausencias de participantes de Busco Equipo no generan sanciones; tampoco se sanciona al responsable de una cancha si algún asistente utilizó la reserva.
 6. La sede puede cancelar una reserva o sesión futura con motivo. El cambio conserva actor e instante, invalida pases, cancela inscripciones de la sesión y cancela la partida vinculada a la reserva de cancha.
 
-La lectura es desde imágenes del sistema, no desde cámara en vivo. La validación y el estado de pase son locales al dispositivo: sin backend no hay comprobación distribuida ni sincronización entre administradores.
+Las restricciones se derivan de las filas actuales de asistencia, por lo que una corrección auditada recalcula su vigencia sin mantener un contador duplicado. El vencimiento se calcula desde la confirmación que completa el umbral; consultar nuevamente las mismas incidencias no reinicia el plazo. La lectura es desde imágenes del sistema, no desde cámara en vivo. La validación y el estado de pase son locales al dispositivo: sin backend no hay comprobación distribuida ni sincronización entre administradores.
 
 ### 7.10. Busco Equipo y aportes
 
@@ -528,12 +529,12 @@ La verificación local se ejecutó con el JDK completo incluido en Android Studi
 | `ReservationRulesTest` | disponibilidad por cancha/estado, duplicados, vencimiento, comprobante, revisión y cancelación |
 | `WorkshopRulesTest` | cupos, duplicados, liberación de plazas, pago y autorización |
 | `CommunityGameRulesTest` | titularidad de publicación, capacidad, duplicados, salida, cierre y cancelación vinculada |
-| `VenueAdministrationRulesTest` | autorización administrativa, QR de un solo uso, lista/asistencia manual, cierre, corrección auditada y cancelaciones |
+| `VenueAdministrationRulesTest` | autorización administrativa, QR de un solo uso, lista/asistencia manual, cierre, corrección auditada, cancelaciones y restricciones por inasistencia |
 | `ExploreScreenTest` | búsqueda, filtros por deporte y filtros por día |
 | `LocalPasswordHasherTest` | sal única y verificación de contraseña local |
 | `ExampleUnitTest` | prueba básica del módulo |
 
-`RoomSportConnectRepositoryTest` es una prueba instrumentada para verificar la siembra inicial, persistencia entre instancias, titular de reserva, roles demo, talleres, partidas, membresías, validación de QR, cancelación administrativa y bloqueos de espacio. Requiere ejecutarse en un emulador o dispositivo.
+`RoomSportConnectRepositoryTest` es una prueba instrumentada para verificar la siembra inicial, persistencia entre instancias, titular de reserva, roles demo, talleres, partidas, membresías, validación de QR, cancelación administrativa, bloqueos de espacio y recálculo de restricciones por asistencia. Requiere ejecutarse en un emulador o dispositivo.
 
 Las reglas de reserva verifican especialmente:
 
@@ -570,7 +571,7 @@ Se recomienda incorporar pruebas para:
 - Busco Equipo y los aportes son locales; no hay pagos, chat, notificaciones ni sincronización entre dispositivos;
 - la agenda, asistencia local, QR por imagen, cancelaciones administrativas e historial básico están implementados en el dispositivo;
 - el lector no usa cámara en vivo y el consumo de un pase no se sincroniza entre dispositivos;
-- no se aplican todavía las restricciones de siete días por inasistencias repetidas ni su recálculo tras correcciones;
+- las restricciones por inasistencia y su recálculo están implementados en el almacenamiento local; no se sincronizan entre dispositivos ni están respaldados por un backend;
 - no se pueden crear/editar sedes, canchas o franjas, ni asignar administradores a sedes desde la app; la capacidad y los bloqueos fechados sí se administran localmente;
 - no existe backend real;
 - la cuenta de demostración es local y no equivale a autenticación segura entre dispositivos;
@@ -590,8 +591,7 @@ Estas limitaciones deben presentarse claramente en demostraciones públicas.
 La demo se completará primero sin backend:
 
 1. gestionar el catálogo de canchas y franjas y asignar administradores a sedes;
-2. aplicar RN12–RN14 para restricciones por inasistencia y su recálculo;
-3. ampliar pruebas de migración Room 5→6, filtros y recorridos UI;
-4. considerar backend/API solo después de disponer de contrato y tiempo.
+2. ampliar pruebas de migración Room 6→7, filtros y recorridos UI;
+3. considerar backend/API solo después de disponer de contrato y tiempo.
 
 Se recomienda usar ViewModels o un equivalente de estado Compose cuando se incorporen operaciones mayores. Un ViewModel permitiría conservar mejor el estado fuera de las propias funciones composables y facilitaría pruebas.
