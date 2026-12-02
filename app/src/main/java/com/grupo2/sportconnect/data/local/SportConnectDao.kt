@@ -27,8 +27,32 @@ interface SportConnectDao {
     @Query("SELECT * FROM reservations ORDER BY date, startMinutes")
     suspend fun getReservations(): List<ReservationEntity>
 
+    @Query("SELECT * FROM reservations WHERE ownerEmail = :ownerEmail ORDER BY date, startMinutes")
+    suspend fun getReservationsForOwner(ownerEmail: String): List<ReservationEntity>
+
+    @Query("SELECT * FROM reservations WHERE status = 'IN_REVIEW' ORDER BY date, startMinutes")
+    suspend fun getPendingReceiptReviews(): List<ReservationEntity>
+
+    @Query("SELECT * FROM reservations WHERE id = :reservationId LIMIT 1")
+    suspend fun getReservation(reservationId: Long): ReservationEntity?
+
     @Insert
     suspend fun insertReservation(reservation: ReservationEntity): Long
+
+    @Update
+    suspend fun updateReservation(reservation: ReservationEntity)
+
+    @Query(
+        """
+        UPDATE reservations
+        SET status = 'EXPIRED'
+        WHERE (status = 'PENDING_RECEIPT' AND
+               (receiptDeadlineEpochMillis IS NULL OR receiptDeadlineEpochMillis <= :nowEpochMillis))
+           OR (status = 'IN_REVIEW' AND
+               (reviewDeadlineEpochMillis IS NULL OR reviewDeadlineEpochMillis <= :nowEpochMillis))
+        """
+    )
+    suspend fun expireReservations(nowEpochMillis: Long)
 
     @Query("SELECT * FROM accounts WHERE email = :email LIMIT 1")
     suspend fun getAccountByEmail(email: String): AccountEntity?

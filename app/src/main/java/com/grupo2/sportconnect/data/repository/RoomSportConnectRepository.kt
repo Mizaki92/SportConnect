@@ -19,6 +19,7 @@ import com.grupo2.sportconnect.domain.model.Reservation
 import com.grupo2.sportconnect.domain.model.ReservationRequest
 import com.grupo2.sportconnect.domain.model.ReservationStatus
 import com.grupo2.sportconnect.domain.model.SlotAvailability
+import com.grupo2.sportconnect.domain.model.activityStartEpochMillis
 import com.grupo2.sportconnect.domain.model.SportLevel
 import com.grupo2.sportconnect.domain.model.SportProfile
 import com.grupo2.sportconnect.domain.model.TimeSlot
@@ -26,17 +27,21 @@ import com.grupo2.sportconnect.domain.model.UserProfile
 import com.grupo2.sportconnect.domain.model.UserRole
 import com.grupo2.sportconnect.domain.repository.AuthRepository
 import com.grupo2.sportconnect.domain.repository.CourtRepository
+import com.grupo2.sportconnect.domain.repository.RepositoryException
 import com.grupo2.sportconnect.domain.usecase.IsReservationAvailableUseCase
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
+import java.time.Clock
+import java.util.UUID
 
 class RoomSportConnectRepository(
     private val database: SportConnectDatabase,
     private val isReservationAvailable: IsReservationAvailableUseCase =
-        IsReservationAvailableUseCase()
+        IsReservationAvailableUseCase(),
+    private val clock: Clock = Clock.systemUTC()
 ) : CourtRepository, AuthRepository {
     private val dao = database.sportConnectDao()
     private val initializationMutex = Mutex()
@@ -72,12 +77,38 @@ class RoomSportConnectRepository(
 
     override suspend fun getReservations(): List<Reservation> {
         initializeIfNeeded()
+        dao.expireReservations(clock.millis())
         return dao.getReservations().map { it.toDomain() }
     }
 
-    override suspend fun requestReservation(request: ReservationRequest): Boolean {
+    override suspend fun getMyReservations(ownerEmail: String): List<Reservation> {
         initializeIfNeeded()
+        dao.expireReservations(clock.millis())
+        return dao.getReservationsForOwner(ownerEmail.trim().lowercase())
+            .map { it.toDomain() }
+    }
+
+    override suspend fun getPendingReceiptReviews(adminEmail: String): List<Reservation> {
+        initializeIfNeeded()
+        requireVenueAdmin(adminEmail)
+        dao.expireReservations(clock.millis())
+        return dao.getPendingReceiptReviews().map { it.toDomain() }
+    }
+
+    override suspend fun requestReservation(
+        request: ReservationRequest,
+        ownerEmail: String
+    ): Boolean {
+        initializeIfNeeded()
+        val normalizedEmail = ownerEmail.trim().lowercase()
         return database.withTransaction {
+            val now = clock.millis()
+            dao.expireReservations(now)
+            if (normalizedEmail.isBlank() || dao.getAccountByEmail(normalizedEmail) == null) {
+                return@withTransaction false
+            }
+            val activityStart = request.activityStartEpochMillis()
+            if (activityStart <= now) return@withTransaction false
             val reservationsForCourt = dao.getReservations()
                 .filter { it.courtName == request.court.name }
                 .map(ReservationEntity::toDomain)
@@ -85,6 +116,7 @@ class RoomSportConnectRepository(
                 return@withTransaction false
             }
 
+            val isFree = request.court.hourlyPricePEN == 0
             dao.insertReservation(
                 ReservationEntity(
                     courtName = request.court.name,
@@ -92,11 +124,118 @@ class RoomSportConnectRepository(
                     startMinutes = request.slot.startMinutes,
                     endMinutes = request.slot.endMinutes,
                     amountPEN = request.court.hourlyPricePEN,
-                    status = if (request.court.hourlyPricePEN == 0) {
+                    status = if (isFree) {
                         ReservationStatus.CONFIRMED.name
                     } else {
                         ReservationStatus.PENDING_RECEIPT.name
-                    }
+                    },
+                    ownerEmail = normalizedEmail,
+                    createdAtEpochMillis = now,
+                    receiptDeadlineEpochMillis = if (isFree) null else {
+                        minOf(now + RECEIPT_WINDOW_MILLIS, activityStart)
+                    },
+                    passToken = if (isFree) UUID.randomUUID().toString() else null
+                )
+            )
+            true
+        }
+    }
+
+    override suspend fun submitReceipt(
+        reservationId: Long,
+        ownerEmail: String,
+        receiptUri: String
+    ): Boolean {
+        initializeIfNeeded()
+        val normalizedEmail = ownerEmail.trim().lowercase()
+        if (!receiptUri.startsWith("content://")) return false
+        return database.withTransaction {
+            val now = clock.millis()
+            dao.expireReservations(now)
+            val reservation = dao.getReservation(reservationId) ?: return@withTransaction false
+            if (reservation.ownerEmail != normalizedEmail ||
+                reservation.status != ReservationStatus.PENDING_RECEIPT.name
+            ) {
+                return@withTransaction false
+            }
+            val activityStart = reservation.toDomain().activityStartEpochMillis()
+            val receiptDeadline = reservation.receiptDeadlineEpochMillis ?: return@withTransaction false
+            if (now >= receiptDeadline || now >= activityStart) {
+                dao.updateReservation(reservation.copy(status = ReservationStatus.EXPIRED.name))
+                return@withTransaction false
+            }
+            val reviewDeadline = minOf(now + REVIEW_WINDOW_MILLIS, activityStart)
+            if (reviewDeadline <= now) {
+                dao.updateReservation(reservation.copy(status = ReservationStatus.EXPIRED.name))
+                return@withTransaction false
+            }
+            dao.updateReservation(
+                reservation.copy(
+                    status = ReservationStatus.IN_REVIEW.name,
+                    receiptUri = receiptUri,
+                    reviewDeadlineEpochMillis = reviewDeadline
+                )
+            )
+            true
+        }
+    }
+
+    override suspend fun cancelReservation(reservationId: Long, ownerEmail: String): Boolean {
+        initializeIfNeeded()
+        val normalizedEmail = ownerEmail.trim().lowercase()
+        return database.withTransaction {
+            val now = clock.millis()
+            dao.expireReservations(now)
+            val reservation = dao.getReservation(reservationId) ?: return@withTransaction false
+            val domainReservation = reservation.toDomain()
+            if (reservation.ownerEmail != normalizedEmail ||
+                reservation.status !in ACTIVE_RESERVATION_STATUSES ||
+                domainReservation.activityStartEpochMillis() <= now
+            ) {
+                return@withTransaction false
+            }
+            dao.updateReservation(
+                reservation.copy(
+                    status = ReservationStatus.CANCELLED.name,
+                    passToken = null,
+                    cancellationLate = now >
+                        domainReservation.activityStartEpochMillis() - CANCELLATION_WINDOW_MILLIS
+                )
+            )
+            true
+        }
+    }
+
+    override suspend fun reviewReceipt(
+        reservationId: Long,
+        reviewerEmail: String,
+        approved: Boolean,
+        reason: String
+    ): Boolean {
+        initializeIfNeeded()
+        requireVenueAdmin(reviewerEmail)
+        return database.withTransaction {
+            val now = clock.millis()
+            dao.expireReservations(now)
+            val reservation = dao.getReservation(reservationId) ?: return@withTransaction false
+            val domainReservation = reservation.toDomain()
+            val reviewDeadline = reservation.reviewDeadlineEpochMillis
+            if (reservation.status != ReservationStatus.IN_REVIEW.name ||
+                reviewDeadline == null || now >= reviewDeadline ||
+                domainReservation.activityStartEpochMillis() <= now ||
+                (!approved && reason.isBlank())
+            ) {
+                return@withTransaction false
+            }
+            dao.updateReservation(
+                reservation.copy(
+                    status = if (approved) {
+                        ReservationStatus.CONFIRMED.name
+                    } else {
+                        ReservationStatus.REJECTED.name
+                    },
+                    reviewReason = if (approved) null else reason.trim(),
+                    passToken = if (approved) UUID.randomUUID().toString() else null
                 )
             )
             true
@@ -263,6 +402,13 @@ class RoomSportConnectRepository(
             )
         }
     }
+
+    private suspend fun requireVenueAdmin(email: String) {
+        val account = dao.getAccountByEmail(email.trim().lowercase())
+        if (account?.role != UserRole.VENUE_ADMIN.name) {
+            throw RepositoryException("Esta función requiere una cuenta de administrador.")
+        }
+    }
 }
 
 private fun AccountWithSports.toDomain() = UserProfile(
@@ -307,5 +453,24 @@ private fun ReservationEntity.toDomain() = Reservation(
     startMinutes = startMinutes,
     endMinutes = endMinutes,
     amountPEN = amountPEN,
-    status = ReservationStatus.valueOf(status)
+    status = ReservationStatus.valueOf(status),
+    id = id,
+    ownerEmail = ownerEmail,
+    receiptUri = receiptUri,
+    createdAtEpochMillis = createdAtEpochMillis,
+    receiptDeadlineEpochMillis = receiptDeadlineEpochMillis,
+    reviewDeadlineEpochMillis = reviewDeadlineEpochMillis,
+    reviewReason = reviewReason,
+    passToken = passToken,
+    cancellationLate = cancellationLate
 )
+
+private val ACTIVE_RESERVATION_STATUSES = setOf(
+    ReservationStatus.PENDING_RECEIPT.name,
+    ReservationStatus.IN_REVIEW.name,
+    ReservationStatus.CONFIRMED.name
+)
+
+private const val RECEIPT_WINDOW_MILLIS = 30 * 60 * 1000L
+private const val REVIEW_WINDOW_MILLIS = 2 * 60 * 60 * 1000L
+private const val CANCELLATION_WINDOW_MILLIS = 2 * 60 * 60 * 1000L

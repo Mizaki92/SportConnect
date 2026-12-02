@@ -16,7 +16,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         AccountSportEntity::class,
         RecoveryRequestEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class SportConnectDatabase : RoomDatabase() {
@@ -32,7 +32,7 @@ abstract class SportConnectDatabase : RoomDatabase() {
                     context.applicationContext,
                     SportConnectDatabase::class.java,
                     "sportconnect-local.db"
-                ).addMigrations(MIGRATION_1_2)
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build().also { instance = it }
             }
 
@@ -58,6 +58,21 @@ abstract class SportConnectDatabase : RoomDatabase() {
                 db.execSQL(
                     "CREATE INDEX IF NOT EXISTS index_account_sports_email ON account_sports(email)"
                 )
+            }
+        }
+
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE reservations ADD COLUMN ownerEmail TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE reservations ADD COLUMN receiptUri TEXT")
+                db.execSQL("ALTER TABLE reservations ADD COLUMN createdAtEpochMillis INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE reservations ADD COLUMN receiptDeadlineEpochMillis INTEGER")
+                db.execSQL("ALTER TABLE reservations ADD COLUMN reviewDeadlineEpochMillis INTEGER")
+                db.execSQL("ALTER TABLE reservations ADD COLUMN reviewReason TEXT")
+                db.execSQL("ALTER TABLE reservations ADD COLUMN passToken TEXT")
+                db.execSQL("ALTER TABLE reservations ADD COLUMN cancellationLate INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_reservations_ownerEmail_date ON reservations(ownerEmail, date)")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_reservations_passToken ON reservations(passToken)")
             }
         }
     }

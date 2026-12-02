@@ -42,7 +42,11 @@ data class CourtSlotEntity(
 
 @Entity(
     tableName = "reservations",
-    indices = [Index(value = ["courtName", "date", "startMinutes", "endMinutes"])]
+    indices = [
+        Index(value = ["courtName", "date", "startMinutes", "endMinutes"]),
+        Index(value = ["ownerEmail", "date"]),
+        Index(value = ["passToken"], unique = true)
+    ]
 )
 data class ReservationEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -51,7 +55,15 @@ data class ReservationEntity(
     val startMinutes: Int,
     val endMinutes: Int,
     val amountPEN: Int,
-    val status: String
+    val status: String,
+    @ColumnInfo(defaultValue = "''") val ownerEmail: String = "",
+    val receiptUri: String? = null,
+    @ColumnInfo(defaultValue = "0") val createdAtEpochMillis: Long = 0,
+    val receiptDeadlineEpochMillis: Long? = null,
+    val reviewDeadlineEpochMillis: Long? = null,
+    val reviewReason: String? = null,
+    val passToken: String? = null,
+    @ColumnInfo(defaultValue = "0") val cancellationLate: Boolean = false
 )
 
 @Entity(tableName = "accounts", indices = [Index(value = ["document"], unique = true)])

@@ -9,14 +9,42 @@ import com.grupo2.sportconnect.domain.model.ReservationRequest
 import com.grupo2.sportconnect.domain.model.UserProfile
 import com.grupo2.sportconnect.domain.repository.AuthRepository
 import com.grupo2.sportconnect.domain.repository.CourtRepository
+import com.grupo2.sportconnect.domain.repository.RepositoryException
 
 class ApiCourtRepository(
     private val apiService: SportConnectApiService
 ) : CourtRepository {
     override suspend fun getCourts(): List<Court> = apiService.getCourts()
     override suspend fun getReservations(): List<Reservation> = apiService.getReservations()
-    override suspend fun requestReservation(request: ReservationRequest): Boolean =
-        apiService.requestReservation(request)
+    override suspend fun getMyReservations(ownerEmail: String): List<Reservation> =
+        getReservations().filter { it.ownerEmail.equals(ownerEmail.trim(), ignoreCase = true) }
+
+    override suspend fun getPendingReceiptReviews(adminEmail: String): List<Reservation> =
+        throw RepositoryException("La revisión de comprobantes requiere soporte del servicio remoto.")
+
+    override suspend fun requestReservation(
+        request: ReservationRequest,
+        ownerEmail: String
+    ): Boolean =
+        apiService.requestReservation(request, ownerEmail)
+
+    override suspend fun submitReceipt(
+        reservationId: Long,
+        ownerEmail: String,
+        receiptUri: String
+    ): Boolean =
+        throw RepositoryException("El envío de comprobantes requiere soporte del servicio remoto.")
+
+    override suspend fun cancelReservation(reservationId: Long, ownerEmail: String): Boolean =
+        throw RepositoryException("La cancelación requiere soporte del servicio remoto.")
+
+    override suspend fun reviewReceipt(
+        reservationId: Long,
+        reviewerEmail: String,
+        approved: Boolean,
+        reason: String
+    ): Boolean =
+        throw RepositoryException("La revisión de comprobantes requiere soporte del servicio remoto.")
 }
 
 class ApiAuthRepository(

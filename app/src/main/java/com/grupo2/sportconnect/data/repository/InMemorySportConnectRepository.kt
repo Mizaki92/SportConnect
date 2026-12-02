@@ -7,6 +7,7 @@ import com.grupo2.sportconnect.domain.model.Reservation
 import com.grupo2.sportconnect.domain.model.ReservationRequest
 import com.grupo2.sportconnect.domain.model.ReservationStatus
 import com.grupo2.sportconnect.domain.model.RecoveryIdentifierType
+import com.grupo2.sportconnect.domain.model.activityStartEpochMillis
 import com.grupo2.sportconnect.domain.model.SlotAvailability
 import com.grupo2.sportconnect.domain.model.SportLevel
 import com.grupo2.sportconnect.domain.model.SportProfile
@@ -15,15 +16,20 @@ import com.grupo2.sportconnect.domain.model.UserProfile
 import com.grupo2.sportconnect.domain.model.UserRole
 import com.grupo2.sportconnect.domain.repository.AuthRepository
 import com.grupo2.sportconnect.domain.repository.CourtRepository
+import com.grupo2.sportconnect.domain.repository.RepositoryException
 import com.grupo2.sportconnect.domain.usecase.IsReservationAvailableUseCase
+import java.time.Clock
+import java.util.UUID
 
 class InMemorySportConnectRepository(
     private val isReservationAvailable: IsReservationAvailableUseCase =
-        IsReservationAvailableUseCase()
+        IsReservationAvailableUseCase(),
+    private val clock: Clock = Clock.systemUTC()
 ) : CourtRepository, AuthRepository {
     private val lock = Any()
     private val courts = demoCourts()
     private val reservations = mutableListOf<Reservation>()
+    private var nextReservationId = 1L
     private val accounts = mutableMapOf(
         DEMO_EMAIL to StoredAccount(
             password = DEMO_PASSWORD,
@@ -56,27 +62,166 @@ class InMemorySportConnectRepository(
     override suspend fun getCourts(): List<Court> = courts
 
     override suspend fun getReservations(): List<Reservation> =
-        synchronized(lock) { reservations.toList() }
-
-    override suspend fun requestReservation(request: ReservationRequest): Boolean =
         synchronized(lock) {
+            expireReservations(clock.millis())
+            reservations.toList()
+        }
+
+    override suspend fun getMyReservations(ownerEmail: String): List<Reservation> =
+        synchronized(lock) {
+            expireReservations(clock.millis())
+            reservations.filter { it.ownerEmail == ownerEmail.trim().lowercase() }
+        }
+
+    override suspend fun getPendingReceiptReviews(adminEmail: String): List<Reservation> =
+        synchronized(lock) {
+            requireVenueAdmin(adminEmail)
+            expireReservations(clock.millis())
+            reservations.filter { it.status == ReservationStatus.IN_REVIEW }
+        }
+
+    override suspend fun requestReservation(
+        request: ReservationRequest,
+        ownerEmail: String
+    ): Boolean =
+        synchronized(lock) {
+            expireReservations(clock.millis())
+            val normalizedEmail = ownerEmail.trim().lowercase()
+            val now = clock.millis()
+            val activityStart = request.activityStartEpochMillis()
+            if (accounts[normalizedEmail] == null || activityStart <= now) {
+                return@synchronized false
+            }
             if (!isReservationAvailable(request, reservations)) {
                 return@synchronized false
             }
+            val isFree = request.court.hourlyPricePEN == 0
             reservations += Reservation(
                 courtName = request.court.name,
                 date = request.date,
                 startMinutes = request.slot.startMinutes,
                 endMinutes = request.slot.endMinutes,
                 amountPEN = request.court.hourlyPricePEN,
-                status = if (request.court.hourlyPricePEN == 0) {
+                status = if (isFree) {
                     ReservationStatus.CONFIRMED
-                } else {
-                    ReservationStatus.PENDING_RECEIPT
-                }
+                } else ReservationStatus.PENDING_RECEIPT,
+                id = nextReservationId++,
+                ownerEmail = normalizedEmail,
+                createdAtEpochMillis = now,
+                receiptDeadlineEpochMillis = if (isFree) null else {
+                    minOf(now + RECEIPT_WINDOW_MILLIS, activityStart)
+                },
+                passToken = if (isFree) UUID.randomUUID().toString() else null
             )
             true
         }
+
+    override suspend fun submitReceipt(
+        reservationId: Long,
+        ownerEmail: String,
+        receiptUri: String
+    ): Boolean = synchronized(lock) {
+        expireReservations(clock.millis())
+        val now = clock.millis()
+        val normalizedEmail = ownerEmail.trim().lowercase()
+        val index = reservations.indexOfFirst { it.id == reservationId }
+        if (index < 0 || !receiptUri.startsWith("content://")) return@synchronized false
+        val reservation = reservations[index]
+        val deadline = reservation.receiptDeadlineEpochMillis
+        if (reservation.ownerEmail != normalizedEmail ||
+            reservation.status != ReservationStatus.PENDING_RECEIPT ||
+            deadline == null || now >= deadline ||
+            reservation.activityStartEpochMillis() <= now
+        ) {
+            if (reservation.status == ReservationStatus.PENDING_RECEIPT &&
+                (deadline == null || now >= deadline)
+            ) {
+                reservations[index] = reservation.copy(status = ReservationStatus.EXPIRED)
+            }
+            return@synchronized false
+        }
+        reservations[index] = reservation.copy(
+            status = ReservationStatus.IN_REVIEW,
+            receiptUri = receiptUri,
+            reviewDeadlineEpochMillis = minOf(
+                now + REVIEW_WINDOW_MILLIS,
+                reservation.activityStartEpochMillis()
+            )
+        )
+        true
+    }
+
+    override suspend fun cancelReservation(reservationId: Long, ownerEmail: String): Boolean =
+        synchronized(lock) {
+            expireReservations(clock.millis())
+            val now = clock.millis()
+            val index = reservations.indexOfFirst { it.id == reservationId }
+            if (index < 0) return@synchronized false
+            val reservation = reservations[index]
+            val activityStart = reservation.activityStartEpochMillis()
+            if (reservation.ownerEmail != ownerEmail.trim().lowercase() ||
+                reservation.status !in ACTIVE_RESERVATION_STATUSES ||
+                activityStart <= now
+            ) {
+                return@synchronized false
+            }
+            reservations[index] = reservation.copy(
+                status = ReservationStatus.CANCELLED,
+                passToken = null,
+                cancellationLate = now > activityStart - CANCELLATION_WINDOW_MILLIS
+            )
+            true
+        }
+
+    override suspend fun reviewReceipt(
+        reservationId: Long,
+        reviewerEmail: String,
+        approved: Boolean,
+        reason: String
+    ): Boolean = synchronized(lock) {
+        requireVenueAdmin(reviewerEmail)
+        expireReservations(clock.millis())
+        val now = clock.millis()
+        val index = reservations.indexOfFirst { it.id == reservationId }
+        if (index < 0) return@synchronized false
+        val reservation = reservations[index]
+        val deadline = reservation.reviewDeadlineEpochMillis
+        if (reservation.status != ReservationStatus.IN_REVIEW ||
+            deadline == null || now >= deadline ||
+            reservation.activityStartEpochMillis() <= now ||
+            (!approved && reason.isBlank())
+        ) {
+            return@synchronized false
+        }
+        reservations[index] = reservation.copy(
+            status = if (approved) ReservationStatus.CONFIRMED else ReservationStatus.REJECTED,
+            reviewReason = if (approved) null else reason.trim(),
+            passToken = if (approved) UUID.randomUUID().toString() else null
+        )
+        true
+    }
+
+    private fun expireReservations(nowEpochMillis: Long) {
+        for (index in reservations.indices) {
+            val reservation = reservations[index]
+            val isExpired = when (reservation.status) {
+                ReservationStatus.PENDING_RECEIPT ->
+                    reservation.receiptDeadlineEpochMillis?.let { it <= nowEpochMillis } ?: true
+                ReservationStatus.IN_REVIEW ->
+                    reservation.reviewDeadlineEpochMillis?.let { it <= nowEpochMillis } ?: true
+                else -> false
+            }
+            if (isExpired) {
+                reservations[index] = reservation.copy(status = ReservationStatus.EXPIRED)
+            }
+        }
+    }
+
+    private fun requireVenueAdmin(email: String) {
+        if (accounts[email.trim().lowercase()]?.profile?.role != UserRole.VENUE_ADMIN) {
+            throw RepositoryException("Esta función requiere una cuenta de administrador.")
+        }
+    }
 
     override suspend fun authenticate(email: String, password: String): UserProfile? =
         synchronized(lock) {
@@ -239,8 +384,18 @@ class InMemorySportConnectRepository(
         const val DEMO_EMAIL = "akira@gmail.com"
         const val DEMO_DOCUMENT = "73150464"
         const val DEMO_PASSWORD = "Sport123"
-        const val DEMO_ADMIN_EMAIL = "admin@sportconnect.local"
+        const val DEMO_ADMIN_EMAIL = "admin@gmail.com"
         const val DEMO_ADMIN_DOCUMENT = "00000001"
         const val DEMO_ADMIN_PASSWORD = "Admin123"
     }
 }
+
+private val ACTIVE_RESERVATION_STATUSES = setOf(
+    ReservationStatus.PENDING_RECEIPT,
+    ReservationStatus.IN_REVIEW,
+    ReservationStatus.CONFIRMED
+)
+
+private const val RECEIPT_WINDOW_MILLIS = 30 * 60 * 1000L
+private const val REVIEW_WINDOW_MILLIS = 2 * 60 * 60 * 1000L
+private const val CANCELLATION_WINDOW_MILLIS = 2 * 60 * 60 * 1000L

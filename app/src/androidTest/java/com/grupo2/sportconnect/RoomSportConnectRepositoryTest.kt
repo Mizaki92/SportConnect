@@ -10,7 +10,10 @@ import com.grupo2.sportconnect.domain.model.ReservationRequest
 import com.grupo2.sportconnect.domain.model.SportLevel
 import com.grupo2.sportconnect.domain.model.SportProfile
 import com.grupo2.sportconnect.domain.model.UserRole
+import java.time.Clock
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneOffset
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -32,15 +35,46 @@ class RoomSportConnectRepositoryTest {
 
     @Test
     fun seededDataAndReservationsAreAvailableToNewRepositoryInstances() = runBlocking {
-        val firstRepository = RoomSportConnectRepository(database)
+        val clock = Clock.fixed(Instant.parse("2030-04-07T12:00:00Z"), ZoneOffset.UTC)
+        val firstRepository = RoomSportConnectRepository(database, clock = clock)
         val court = firstRepository.getCourts().first()
         val slot = court.scheduleByDay.getValue("Hoy").first()
-        val request = ReservationRequest(court, "Hoy", LocalDate.now(), slot)
+        val request = ReservationRequest(court, "Hoy", LocalDate.of(2030, 4, 8), slot)
 
-        assertTrue(firstRepository.requestReservation(request))
+        assertTrue(firstRepository.requestReservation(request, InMemorySportConnectRepository.DEMO_EMAIL))
 
-        val secondRepository = RoomSportConnectRepository(database)
+        val secondRepository = RoomSportConnectRepository(database, clock = clock)
         assertEquals(1, secondRepository.getReservations().size)
+        assertEquals(
+            InMemorySportConnectRepository.DEMO_EMAIL,
+            secondRepository.getMyReservations(InMemorySportConnectRepository.DEMO_EMAIL).single().ownerEmail
+        )
+        val reservation = secondRepository
+            .getMyReservations(InMemorySportConnectRepository.DEMO_EMAIL).single()
+        assertTrue(
+            secondRepository.submitReceipt(
+                reservation.id,
+                InMemorySportConnectRepository.DEMO_EMAIL,
+                "content://receipts/demo"
+            )
+        )
+        assertEquals(
+            1,
+            secondRepository.getPendingReceiptReviews(
+                InMemorySportConnectRepository.DEMO_ADMIN_EMAIL
+            ).size
+        )
+        assertTrue(
+            secondRepository.reviewReceipt(
+                reservation.id,
+                InMemorySportConnectRepository.DEMO_ADMIN_EMAIL,
+                approved = true,
+                reason = ""
+            )
+        )
+        val approvedReservation = secondRepository
+            .getMyReservations(InMemorySportConnectRepository.DEMO_EMAIL).single()
+        assertTrue(!approvedReservation.passToken.isNullOrBlank())
         val profile = secondRepository.authenticate(
             InMemorySportConnectRepository.DEMO_EMAIL,
             InMemorySportConnectRepository.DEMO_PASSWORD

@@ -57,6 +57,7 @@ import com.grupo2.sportconnect.domain.model.ReservationRequest
 import com.grupo2.sportconnect.domain.model.SlotAvailability
 import com.grupo2.sportconnect.domain.model.TimeSlot
 import com.grupo2.sportconnect.domain.model.UserProfile
+import com.grupo2.sportconnect.domain.model.UserRole
 import com.grupo2.sportconnect.domain.usecase.GetCourtsUseCase
 import com.grupo2.sportconnect.domain.usecase.GetReservationsUseCase
 import com.grupo2.sportconnect.domain.usecase.IsReservationAvailableUseCase
@@ -73,7 +74,9 @@ fun ExploreScreen(
     isReservationAvailable: IsReservationAvailableUseCase,
     requestReservation: RequestReservationUseCase,
     currentUser: UserProfile? = null,
-    onProfileClick: () -> Unit = onLoginClick
+    onProfileClick: () -> Unit = onLoginClick,
+    onMyActivitiesClick: () -> Unit = {},
+    onAdminReviewClick: () -> Unit = {}
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     var selectedSport by rememberSaveable { mutableStateOf("Todos") }
@@ -113,9 +116,12 @@ fun ExploreScreen(
             reservations = demoReservations,
             reservationDataAvailable = reservationDataAvailable,
             isReservationAvailable = isReservationAvailable,
+            currentUser = currentUser,
+            onLoginClick = onLoginClick,
             onBack = { selectedCourt = null },
             onRequestReservation = { request ->
-                val created = requestReservation(request)
+                val ownerEmail = currentUser?.email ?: return@CourtDetailScreen false
+                val created = requestReservation(request, ownerEmail)
                 if (created) demoReservations = getReservations()
                 created
             }
@@ -140,6 +146,20 @@ fun ExploreScreen(
             ) {
                 item {
                     Header(profile = currentUser, onProfileClick = onProfileClick)
+                }
+                if (currentUser != null) {
+                    item {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = onMyActivitiesClick) {
+                                Text("Mis actividades")
+                            }
+                            if (currentUser.role == UserRole.VENUE_ADMIN) {
+                                OutlinedButton(onClick = onAdminReviewClick) {
+                                    Text("Revisar comprobantes")
+                                }
+                            }
+                        }
+                    }
                 }
                 item {
                     SearchField(

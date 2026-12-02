@@ -15,8 +15,11 @@ SportConnect es una aplicación Android académica que permite:
 - editar datos personales y preferencias deportivas;
 - distinguir las cuentas demo de deportista y administrador;
 - solicitar una reserva de cancha;
+- adjuntar un comprobante ficticio y revisar su estado;
+- cancelar una reserva y consultar actividades propias;
+- mostrar un pase QR local para una reserva confirmada;
 - recuperar una cuenta mediante correo o documento;
-- diferenciar reservas gratuitas, pendientes de comprobante y confirmadas.
+- diferenciar reservas pendientes, en revisión, confirmadas, rechazadas, vencidas y canceladas.
 
 El alcance implementado en el repositorio es un prototipo local. La app usa Room para persistir canchas de demostración, franjas, reservas y cuentas en el dispositivo; se conserva un repositorio en memoria para pruebas unitarias. El servicio HTTP existe como contrato técnico, pero todavía no tiene una implementación de red conectada a la aplicación.
 
@@ -28,6 +31,10 @@ El alcance implementado en el repositorio es un prototipo local. La app usa Room
 | Búsqueda y filtros | Implementado | `SearchCourtsUseCase` |
 | Validación de disponibilidad | Implementado | `IsReservationAvailableUseCase` |
 | Solicitud de reserva | Implementada y persistida localmente | `RequestReservationUseCase` |
+| Comprobante simulado | Selección de imagen y plazos de envío/revisión | `MyActivitiesScreen`, repositorios |
+| Revisión administrativa | Aprobar o rechazar con motivo obligatorio | `ReceiptReviewScreen` |
+| Mis actividades y cancelación | Implementadas localmente; marca tardías | `MyActivitiesScreen` |
+| Pase QR | Generado localmente al confirmar | `ReservationWorkflowScreens`, ZXing |
 | Inicio de sesión y registro | Implementados localmente; contraseña con hash y sal | `RoomSportConnectRepository` |
 | Perfil y preferencias deportivas | Implementados localmente | `ProfileScreen`, `UserProfile` |
 | Roles de demo | Deportista y administrador precargados; registro público solo crea deportistas | `UserRole`, `RoomSportConnectRepository` |
@@ -37,7 +44,7 @@ El alcance implementado en el repositorio es un prototipo local. La app usa Room
 | Repositorio API | Definido | `ApiCourtRepository` y `ApiAuthRepository` |
 | Persistencia de cuenta, catálogo y reservas | Implementada | Room/SQLite |
 | Servicios externos de autenticación | Pendiente | no hay backend ni proveedor configurado |
-| QR, talleres, partidas y flujos administrativos | Pendientes | están previstos en la especificación funcional |
+| Talleres, partidas, asistencia y gestión de sedes | Pendientes | están previstos en la especificación funcional |
 
 ## 3. Arquitectura
 
@@ -139,7 +146,7 @@ El cliente HTTP no está implementado. `SportConnectApiService` es una interfaz 
 | UI | Jetpack Compose |
 | Diseño visual | Material 3 |
 | Persistencia local | Room 2.7.2 sobre SQLite |
-| Esquema local | Room versión 2, con migración desde versión 1 |
+| Esquema local | Room versión 3, con migraciones desde versiones 1 y 2 |
 | Generación de código Room | KSP |
 | Compilación | Gradle Kotlin DSL 9.9.1 |
 | Android Gradle Plugin | 9.5.1 |
@@ -237,9 +244,13 @@ Los estados disponibles son `AVAILABLE`, `OCCUPIED` y `RESERVED`.
 `ReservationStatus` admite:
 
 - `PENDING_RECEIPT`: pendiente de comprobante;
-- `CONFIRMED`: reserva confirmada.
+- `IN_REVIEW`: comprobante enviado y esperando revisión;
+- `CONFIRMED`: reserva confirmada;
+- `REJECTED`: comprobante rechazado con motivo;
+- `EXPIRED`: venció el plazo de comprobante o revisión;
+- `CANCELLED`: cancelada por su titular.
 
-Una cancha gratuita se crea como confirmada. Una cancha con tarifa se crea como pendiente de comprobante.
+Cada reserva guarda titular, fecha de creación, plazos, referencia local del comprobante, motivo de rechazo, token del pase y marca de cancelación tardía. Una cancha gratuita se confirma y recibe un token local; una cancha con tarifa queda pendiente de comprobante. Los estados pendientes, en revisión y confirmados retienen disponibilidad.
 
 ### 6.4. Registro de atleta
 
@@ -302,23 +313,44 @@ Los resultados pueden ser `CREATED`, `INVALID_DATA` o `ACCOUNT_ALREADY_REGISTERE
    - no exista una reserva activa que se solape;
    - la fecha coincida.
 3. al confirmar, `RequestReservationUseCase` delega al repositorio.
-4. el repositorio vuelve a verificar disponibilidad dentro de una transacción Room.
-5. se crea la reserva o se rechaza la solicitud.
+4. se requiere una cuenta local existente y una actividad futura;
+5. el repositorio vuelve a verificar disponibilidad dentro de una transacción Room;
+6. se crea la reserva con el correo del titular y el estado inicial apropiado.
 
 La comprobación local no reemplaza una validación concurrente del servidor en una implementación real.
 
-### 7.6. Recuperación
+### 7.6. Comprobante y revisión
+
+1. En “Mis actividades”, el titular selecciona una imagen mediante el selector del sistema.
+2. Android conserva el permiso de lectura de la URI y Room guarda la referencia local.
+3. La solicitud debe recibir el comprobante antes del menor entre 30 minutos desde su creación y el inicio de la actividad.
+4. Al enviarlo, comienza el plazo de revisión: el menor entre dos horas y el inicio de la actividad.
+5. El administrador demo consulta la cola, visualiza la imagen y aprueba o rechaza; el rechazo exige motivo.
+6. La aprobación confirma y crea un token QR; el rechazo o vencimiento libera la franja.
+
+Los vencimientos se aplican al consultar o modificar reservas; no hay un proceso en segundo plano ni sincronización entre dispositivos.
+
+### 7.7. Actividades propias, cancelación y pase
+
+“Mis actividades” lista las reservas de la cuenta autenticada. El titular puede cancelar estados activos antes del inicio; las cancelaciones dentro de las últimas dos horas se registran como tardías y anulan el token local. El pase QR se dibuja desde el token alfanumérico, queda disponible mientras el estado siga confirmado y se muestra en el mismo dispositivo.
+
+El QR de esta demo no valida el ingreso ni evita copias: no hay backend conectado ni lector administrativo.
+
+### 7.8. Recuperación
 
 El prototipo acepta correo o documento y registra localmente la solicitud si la cuenta existe. No envía correo, no genera enlaces reales ni permite establecer una nueva contraseña.
 
 ## 8. Reglas de reserva actuales
 
-- una franja reservada, ocupada o usada por otra reserva no puede solicitarse;
-- las reservas solo se consideran conflictos si tienen la misma fecha y se solapan;
+- una franja ocupada o reservada en el catálogo no puede solicitarse;
+- solo reservas de la misma cancha, fecha y horario solapado retienen disponibilidad;
 - una reserva en otra fecha no bloquea la franja actual;
 - las solicitudes repetidas para la misma franja son rechazadas;
 - una cancha gratuita se confirma automáticamente;
 - una cancha con importe queda pendiente de comprobante;
+- el comprobante vence a los 30 minutos o al inicio, lo que ocurra primero;
+- la revisión vence a las dos horas desde el envío o al inicio, lo que ocurra primero;
+- cancelar antes del inicio libera disponibilidad; dentro de las últimas dos horas queda marcada como tardía;
 - la disponibilidad se consulta al abrir la pantalla y se vuelve a validar al solicitar.
 
 ## 9. Contrato HTTP preparado
@@ -328,7 +360,7 @@ El prototipo acepta correo o documento y registra localmente la solicitud si la 
 ```kotlin
 suspend fun getCourts(): List<Court>
 suspend fun getReservations(): List<Reservation>
-suspend fun requestReservation(request: ReservationRequest): Boolean
+suspend fun requestReservation(request: ReservationRequest, ownerEmail: String): Boolean
 suspend fun authenticate(email: String, password: String): UserProfile?
 suspend fun registerAthlete(registration: AthleteRegistration): Boolean
 suspend fun getProfile(email: String): UserProfile?
@@ -411,18 +443,18 @@ La verificación local se ejecutó con el JDK completo incluido en Android Studi
 | Clase | Cobertura |
 |---|---|
 | `AuthUseCasesTest` | inicio de sesión por rol, registro duplicado, perfil y recuperación |
-| `ReservationRulesTest` | disponibilidad, solapes, duplicados y persistencia local |
+| `ReservationRulesTest` | disponibilidad por cancha/estado, duplicados, vencimiento, comprobante, revisión y cancelación |
 | `ExploreScreenTest` | búsqueda, filtros por deporte y filtros por día |
 | `LocalPasswordHasherTest` | sal única y verificación de contraseña local |
 | `ExampleUnitTest` | prueba básica del módulo |
 
-`RoomSportConnectRepositoryTest` es una prueba instrumentada para verificar la siembra inicial, la persistencia entre instancias del repositorio, roles demo y la actualización de preferencias sin escalamiento de rol. Requiere ejecutarse en un emulador o dispositivo.
+`RoomSportConnectRepositoryTest` es una prueba instrumentada para verificar la siembra inicial, persistencia entre instancias, titular de reserva, roles demo y actualización de preferencias sin escalamiento de rol. Requiere ejecutarse en un emulador o dispositivo.
 
 Las reglas de reserva verifican especialmente:
 
 - aceptación de una franja libre;
 - rechazo de una franja ocupada o reservada;
-- bloqueo por solapamiento;
+- que una reserva activa solo bloquee la misma cancha y un horario solapado;
 - separación por fechas;
 - rechazo de solicitudes duplicadas;
 
@@ -434,7 +466,7 @@ Se recomienda incorporar pruebas para:
 - rotación de orientación;
 - restauración del estado de Compose;
 - dobles solicitudes concurrentes;
-- cancelación de reservas;
+- revisión, vencimiento y cancelación de reservas;
 - persistencia real;
 - autenticación y autorización;
 - pruebas de pantalla en API mínima y objetivo;
@@ -444,14 +476,15 @@ Se recomienda incorporar pruebas para:
 
 - las canchas, franjas, cuentas y reservas actuales permanecen en Room; desinstalar o borrar datos de la app elimina esa información;
 - perfiles, deportes y niveles ya se guardan localmente, pero no hay recuperación real de contraseña ni sesión persistente;
-- no hay panel/operaciones administrativas, talleres, comprobantes, pases, partidas, asistencia ni restricciones;
+- la revisión de comprobantes solo está disponible para la cuenta administrativa precargada; no existe administración de sedes;
+- talleres, partidas comunitarias, asistencia, validación de ingreso y restricciones siguen pendientes;
 - no existe backend real;
 - la cuenta de demostración es local y no equivale a autenticación segura entre dispositivos;
 - no se envían correos de recuperación;
-- no existe comprobante de reserva;
-- no existe QR;
+- la URI del comprobante se conserva localmente; el archivo original depende de que Android mantenga accesible su proveedor;
+- el pase QR es una demostración local y no se valida contra una fuente central;
 - no se implementan talleres ni partidas comunitarias;
-- no existe un panel administrativo;
+- no existe un panel administrativo completo para administrar sedes;
 - no hay notificaciones;
 - no hay pagos reales;
 - no existe control de concurrencia distribuido;
@@ -463,11 +496,10 @@ Estas limitaciones deben presentarse claramente en demostraciones públicas.
 
 La demo se completará primero sin backend:
 
-1. reservas e inscripciones locales con plazos y estados;
-2. talleres, comprobantes simulados y pases locales;
-3. publicación y participación en Busco Equipo;
-4. panel de administrador, asistencia, cancelaciones e historial;
-5. pruebas de flujos y migraciones Room;
-6. considerar backend/API solo después de disponer de contrato y tiempo.
+1. completar talleres y cupos con persistencia local;
+2. publicación y participación en Busco Equipo;
+3. panel de administrador, asistencia, cancelaciones de sede e historial;
+4. ejecutar pruebas instrumentadas de flujos y migraciones Room;
+5. considerar backend/API solo después de disponer de contrato y tiempo.
 
 Se recomienda usar ViewModels o un equivalente de estado Compose cuando se incorporen operaciones mayores. Un ViewModel permitiría conservar mejor el estado fuera de las propias funciones composables y facilitaría pruebas.

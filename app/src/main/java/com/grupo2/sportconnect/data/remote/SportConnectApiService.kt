@@ -16,7 +16,7 @@ import com.grupo2.sportconnect.domain.repository.RepositoryException
 interface SportConnectApiService {
     suspend fun getCourts(): List<Court>
     suspend fun getReservations(): List<Reservation>
-    suspend fun requestReservation(request: ReservationRequest): Boolean
+    suspend fun requestReservation(request: ReservationRequest, ownerEmail: String): Boolean
     suspend fun authenticate(email: String, password: String): UserProfile?
     suspend fun registerAthlete(registration: AthleteRegistration): Boolean
     suspend fun getProfile(email: String): UserProfile?

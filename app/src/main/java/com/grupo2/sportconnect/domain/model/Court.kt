@@ -1,6 +1,7 @@
 package com.grupo2.sportconnect.domain.model
 
 import java.time.LocalDate
+import java.time.ZoneId
 
 data class Court(
     val name: String,
@@ -39,9 +40,22 @@ data class ReservationRequest(
     val slot: TimeSlot
 )
 
+private val sportConnectZone: ZoneId = ZoneId.of("America/Lima")
+
+fun ReservationRequest.activityStartEpochMillis(): Long =
+    date.atStartOfDay()
+        .plusMinutes(slot.startMinutes.toLong())
+        .atZone(sportConnectZone)
+        .toInstant()
+        .toEpochMilli()
+
 enum class ReservationStatus(val label: String) {
     PENDING_RECEIPT("Pendiente de comprobante"),
-    CONFIRMED("Confirmada")
+    IN_REVIEW("En revisión"),
+    CONFIRMED("Confirmada"),
+    REJECTED("Rechazada"),
+    EXPIRED("Vencida"),
+    CANCELLED("Cancelada")
 }
 
 data class Reservation(
@@ -50,5 +64,21 @@ data class Reservation(
     val startMinutes: Int,
     val endMinutes: Int,
     val amountPEN: Int,
-    val status: ReservationStatus
-)
+    val status: ReservationStatus,
+    val id: Long = 0,
+    val ownerEmail: String = "",
+    val receiptUri: String? = null,
+    val createdAtEpochMillis: Long = 0,
+    val receiptDeadlineEpochMillis: Long? = null,
+    val reviewDeadlineEpochMillis: Long? = null,
+    val reviewReason: String? = null,
+    val passToken: String? = null,
+    val cancellationLate: Boolean = false
+) {
+    fun activityStartEpochMillis(): Long =
+        date.atStartOfDay()
+            .plusMinutes(startMinutes.toLong())
+            .atZone(sportConnectZone)
+            .toInstant()
+            .toEpochMilli()
+}

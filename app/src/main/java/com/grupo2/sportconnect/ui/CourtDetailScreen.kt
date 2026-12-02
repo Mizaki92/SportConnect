@@ -47,6 +47,7 @@ import com.grupo2.sportconnect.domain.model.Reservation
 import com.grupo2.sportconnect.domain.model.ReservationRequest
 import com.grupo2.sportconnect.domain.model.SlotAvailability
 import com.grupo2.sportconnect.domain.model.TimeSlot
+import com.grupo2.sportconnect.domain.model.UserProfile
 import com.grupo2.sportconnect.domain.usecase.IsReservationAvailableUseCase
 import com.grupo2.sportconnect.domain.repository.RepositoryException
 import kotlinx.coroutines.launch
@@ -63,6 +64,8 @@ internal fun CourtDetailScreen(
     reservations: List<Reservation>,
     reservationDataAvailable: Boolean,
     isReservationAvailable: IsReservationAvailableUseCase,
+    currentUser: UserProfile?,
+    onLoginClick: () -> Unit,
     onBack: () -> Unit,
     onRequestReservation: suspend (ReservationRequest) -> Boolean
 ) {
@@ -89,7 +92,7 @@ internal fun CourtDetailScreen(
     val request = selectedSlot?.let {
         ReservationRequest(court, selectedDay.scheduleKey, selectedDay.date, it)
     }
-    val selectedSlotIsAvailable = reservationDataAvailable &&
+    val selectedSlotIsAvailable = currentUser != null && reservationDataAvailable &&
         request != null && isReservationAvailable(request, reservations)
 
     Box(
@@ -291,7 +294,10 @@ internal fun CourtDetailScreen(
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold
                         )
-                        SummaryRow("Responsable", "Usuario de demostración")
+                        SummaryRow(
+                            "Responsable",
+                            currentUser?.let { "${it.firstName} ${it.lastName}" } ?: "Inicia sesión para reservar"
+                        )
                         SummaryRow("Duración", selectedSlot?.let { slotDurationLabel(it) } ?: "Selecciona una franja")
                         SummaryRow("Tarifa referencial", formatPEN(court.hourlyPricePEN))
                         Text(
@@ -300,7 +306,7 @@ internal fun CourtDetailScreen(
                             style = MaterialTheme.typography.bodySmall
                         )
                         Text(
-                            text = "Puedes cancelar sin incidencia hasta 2 horas antes del inicio. La disponibilidad real se debe validar con el servidor.",
+                            text = "Puedes cancelar antes del inicio. Las cancelaciones dentro de las últimas 2 horas quedan marcadas como tardías.",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodySmall
                         )
@@ -348,14 +354,22 @@ internal fun CourtDetailScreen(
                     )
                 }
                 Button(
-                    onClick = { showReviewDialog = true },
-                    enabled = selectedSlotIsAvailable && !isSubmitting,
+                    onClick = {
+                        if (currentUser == null) onLoginClick() else showReviewDialog = true
+                    },
+                    enabled = if (currentUser == null) true else {
+                        selectedSlotIsAvailable && !isSubmitting
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(52.dp),
                     shape = RoundedCornerShape(28.dp)
                 ) {
-                    Text("Confirmar y solicitar reserva  →", fontWeight = FontWeight.Bold)
+                    Text(
+                        if (currentUser == null) "Ingresar para reservar  →"
+                        else "Confirmar y solicitar reserva  →",
+                        fontWeight = FontWeight.Bold
+                    )
                 }
                 Text(
                     text = "Prototipo: la solicitud se guarda solo en este dispositivo.",
@@ -376,7 +390,7 @@ internal fun CourtDetailScreen(
                     Text(court.name, fontWeight = FontWeight.SemiBold)
                     Text(court.venue)
                     Text("${formatDate(request.date)} · ${slotDurationLabel(request.slot)}")
-                    Text("Responsable: Usuario de demostración")
+                    Text("Responsable: ${currentUser?.let { "${it.firstName} ${it.lastName}" }.orEmpty()}")
                     Text("Importe referencial: ${formatPEN(court.hourlyPricePEN)}")
                     Text(
                         if (court.hourlyPricePEN == 0) {

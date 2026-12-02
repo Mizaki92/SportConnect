@@ -10,23 +10,33 @@ import com.grupo2.sportconnect.data.repository.RoomSportConnectRepository
 import com.grupo2.sportconnect.domain.repository.AuthRepository
 import com.grupo2.sportconnect.domain.repository.CourtRepository
 import com.grupo2.sportconnect.domain.usecase.GetCourtsUseCase
+import com.grupo2.sportconnect.domain.usecase.GetMyReservationsUseCase
+import com.grupo2.sportconnect.domain.usecase.GetPendingReceiptReviewsUseCase
 import com.grupo2.sportconnect.domain.usecase.GetProfileUseCase
 import com.grupo2.sportconnect.domain.usecase.GetReservationsUseCase
 import com.grupo2.sportconnect.domain.usecase.IsReservationAvailableUseCase
 import com.grupo2.sportconnect.domain.usecase.LoginUseCase
 import com.grupo2.sportconnect.domain.usecase.RegisterAthleteUseCase
+import com.grupo2.sportconnect.domain.usecase.CancelReservationUseCase
 import com.grupo2.sportconnect.domain.usecase.RequestPasswordRecoveryUseCase
 import com.grupo2.sportconnect.domain.usecase.RequestReservationUseCase
+import com.grupo2.sportconnect.domain.usecase.ReviewReservationReceiptUseCase
 import com.grupo2.sportconnect.domain.usecase.SearchCourtsUseCase
+import com.grupo2.sportconnect.domain.usecase.SubmitReservationReceiptUseCase
 import com.grupo2.sportconnect.domain.usecase.UpdateProfileUseCase
 
 class SportConnectContainer private constructor(
     val demoCredentialsHint: String?,
     val getCourts: GetCourtsUseCase,
     val getReservations: GetReservationsUseCase,
+    val getMyReservations: GetMyReservationsUseCase,
+    val getPendingReceiptReviews: GetPendingReceiptReviewsUseCase,
     val searchCourts: SearchCourtsUseCase,
     val isReservationAvailable: IsReservationAvailableUseCase,
     val requestReservation: RequestReservationUseCase,
+    val submitReservationReceipt: SubmitReservationReceiptUseCase,
+    val cancelReservation: CancelReservationUseCase,
+    val reviewReservationReceipt: ReviewReservationReceiptUseCase,
     val login: LoginUseCase,
     val getProfile: GetProfileUseCase,
     val updateProfile: UpdateProfileUseCase,
@@ -64,9 +74,14 @@ class SportConnectContainer private constructor(
                 demoCredentialsHint = demoCredentialsHint,
                 getCourts = GetCourtsUseCase(courtRepository),
                 getReservations = GetReservationsUseCase(courtRepository),
+                getMyReservations = GetMyReservationsUseCase(courtRepository),
+                getPendingReceiptReviews = GetPendingReceiptReviewsUseCase(courtRepository),
                 searchCourts = SearchCourtsUseCase(),
                 isReservationAvailable = IsReservationAvailableUseCase(),
                 requestReservation = RequestReservationUseCase(courtRepository),
+                submitReservationReceipt = SubmitReservationReceiptUseCase(courtRepository),
+                cancelReservation = CancelReservationUseCase(courtRepository),
+                reviewReservationReceipt = ReviewReservationReceiptUseCase(courtRepository),
                 login = LoginUseCase(authRepository),
                 getProfile = GetProfileUseCase(authRepository),
                 updateProfile = UpdateProfileUseCase(authRepository),

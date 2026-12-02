@@ -14,6 +14,8 @@ import com.grupo2.sportconnect.ui.RecoveryScreen
 import com.grupo2.sportconnect.ui.RegisterScreen
 import com.grupo2.sportconnect.ui.ExploreScreen
 import com.grupo2.sportconnect.ui.ProfileScreen
+import com.grupo2.sportconnect.ui.MyActivitiesScreen
+import com.grupo2.sportconnect.ui.ReceiptReviewScreen
 import com.grupo2.sportconnect.domain.model.ProfileUpdateResult
 import com.grupo2.sportconnect.domain.model.UserProfile
 import com.grupo2.sportconnect.ui.theme.SportConnectTheme
@@ -73,6 +75,37 @@ class MainActivity : ComponentActivity() {
                         isReservationAvailable = container.isReservationAvailable,
                         requestReservation = container.requestReservation
                     )
+                    "my-activities" -> currentUser?.let { profile ->
+                        MyActivitiesScreen(
+                            profile = profile,
+                            getMyReservations = container.getMyReservations,
+                            submitReceipt = container.submitReservationReceipt,
+                            cancelReservation = container.cancelReservation,
+                            onBack = { destination = "explore" }
+                        )
+                    } ?: ExploreScreen(
+                        onLoginClick = { destination = "login" },
+                        getCourts = container.getCourts,
+                        getReservations = container.getReservations,
+                        searchCourts = container.searchCourts,
+                        isReservationAvailable = container.isReservationAvailable,
+                        requestReservation = container.requestReservation
+                    )
+                    "receipt-review" -> currentUser?.let { profile ->
+                        ReceiptReviewScreen(
+                            profile = profile,
+                            getPendingReviews = container.getPendingReceiptReviews,
+                            reviewReceipt = container.reviewReservationReceipt,
+                            onBack = { destination = "explore" }
+                        )
+                    } ?: ExploreScreen(
+                        onLoginClick = { destination = "login" },
+                        getCourts = container.getCourts,
+                        getReservations = container.getReservations,
+                        searchCourts = container.searchCourts,
+                        isReservationAvailable = container.isReservationAvailable,
+                        requestReservation = container.requestReservation
+                    )
                     else -> ExploreScreen(
                         onLoginClick = { destination = "login" },
                         getCourts = container.getCourts,
@@ -81,6 +114,8 @@ class MainActivity : ComponentActivity() {
                         isReservationAvailable = container.isReservationAvailable,
                         requestReservation = container.requestReservation,
                         currentUser = currentUser,
+                        onMyActivitiesClick = { destination = "my-activities" },
+                        onAdminReviewClick = { destination = "receipt-review" },
                         onProfileClick = {
                             destination = if (currentUser == null) "login" else "profile"
                         }
