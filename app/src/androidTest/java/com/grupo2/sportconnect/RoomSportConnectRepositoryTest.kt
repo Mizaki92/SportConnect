@@ -7,9 +7,11 @@ import com.grupo2.sportconnect.data.local.SportConnectDatabase
 import com.grupo2.sportconnect.data.repository.InMemorySportConnectRepository
 import com.grupo2.sportconnect.data.repository.RoomSportConnectRepository
 import com.grupo2.sportconnect.domain.model.ReservationRequest
+import com.grupo2.sportconnect.domain.model.AthleteRegistration
 import com.grupo2.sportconnect.domain.model.SportLevel
 import com.grupo2.sportconnect.domain.model.SportProfile
 import com.grupo2.sportconnect.domain.model.UserRole
+import com.grupo2.sportconnect.domain.model.WorkshopSessionDraft
 import java.time.Clock
 import java.time.Instant
 import java.time.LocalDate
@@ -18,6 +20,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -104,5 +107,87 @@ class RoomSportConnectRepositoryTest {
             InMemorySportConnectRepository.DEMO_ADMIN_PASSWORD
         )
         assertEquals(UserRole.VENUE_ADMIN, adminProfile?.role)
+    }
+
+    @Test
+    fun workshopEnrollmentPersistsAndEnforcesSessionCapacity() = runBlocking {
+        val clock = Clock.fixed(Instant.parse("2030-04-07T12:00:00Z"), ZoneOffset.UTC)
+        val repository = RoomSportConnectRepository(database, clock = clock)
+        val sessionDate = LocalDate.of(2030, 4, 20)
+        val draft = WorkshopSessionDraft(
+            workshopName = "Taller de cupo único",
+            sport = "Fútbol 7",
+            description = "Prueba de capacidad local.",
+            level = "Inicial",
+            requirements = "",
+            instructor = "Demo",
+            courtName = "Cancha Sintética N.° 2",
+            date = sessionDate,
+            startMinutes = 10 * 60,
+            endMinutes = 11 * 60,
+            capacity = 1,
+            pricePEN = 0
+        )
+        assertTrue(
+            repository.createWorkshopSession(
+                draft,
+                InMemorySportConnectRepository.DEMO_ADMIN_EMAIL
+            )
+        )
+        val session = repository.getWorkshopSessions().first {
+            it.workshop.name == draft.workshopName
+        }
+        assertTrue(
+            repository.registerAthlete(
+                AthleteRegistration(
+                    firstName = "Segunda",
+                    lastName = "Deportista",
+                    document = "12345678",
+                    phone = "900000003",
+                    email = "segunda@example.com",
+                    district = "Lima",
+                    password = "Sport123",
+                    confirmation = "Sport123",
+                    termsAccepted = true
+                )
+            )
+        )
+        assertTrue(
+            repository.enrollWorkshopSession(
+                session.id,
+                InMemorySportConnectRepository.DEMO_EMAIL
+            )
+        )
+        assertFalse(repository.enrollWorkshopSession(session.id, "segunda@example.com"))
+        assertEquals(0, repository.getWorkshopSessions().first { it.id == session.id }.availableSeats)
+
+        val enrollment = repository.getMyReservations(InMemorySportConnectRepository.DEMO_EMAIL)
+            .single()
+        assertTrue(
+            repository.cancelReservation(
+                enrollment.id,
+                InMemorySportConnectRepository.DEMO_EMAIL
+            )
+        )
+        assertTrue(repository.enrollWorkshopSession(session.id, "segunda@example.com"))
+        assertEquals(0, repository.getWorkshopSessions().first { it.id == session.id }.availableSeats)
+    }
+
+    @Test
+    fun workshopSessionBlocksConflictingCourtReservation() = runBlocking {
+        val clock = Clock.fixed(Instant.parse("2030-04-07T12:00:00Z"), ZoneOffset.UTC)
+        val repository = RoomSportConnectRepository(database, clock = clock)
+        val session = repository.getWorkshopSessions().first()
+        val court = repository.getCourts().first { it.name == session.courtName }
+        val slot = court.scheduleByDay.values.flatten().first {
+            it.startMinutes == session.startMinutes && it.endMinutes == session.endMinutes
+        }
+
+        assertFalse(
+            repository.requestReservation(
+                ReservationRequest(court, "Hoy", session.date, slot),
+                InMemorySportConnectRepository.DEMO_EMAIL
+            )
+        )
     }
 }

@@ -63,7 +63,55 @@ data class ReservationEntity(
     val reviewDeadlineEpochMillis: Long? = null,
     val reviewReason: String? = null,
     val passToken: String? = null,
-    @ColumnInfo(defaultValue = "0") val cancellationLate: Boolean = false
+    @ColumnInfo(defaultValue = "0") val cancellationLate: Boolean = false,
+    @ColumnInfo(defaultValue = "'COURT'") val activityType: String = "COURT",
+    @ColumnInfo(defaultValue = "''") val activityName: String = "",
+    val workshopSessionId: Long? = null
+)
+
+@Entity(tableName = "workshops")
+data class WorkshopEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val sport: String,
+    val description: String,
+    val level: String,
+    val requirements: String,
+    val instructor: String,
+    val pricePEN: Int
+)
+
+@Entity(
+    tableName = "workshop_sessions",
+    foreignKeys = [
+        ForeignKey(
+            entity = WorkshopEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["workshopId"],
+            onDelete = ForeignKey.CASCADE
+        ),
+        ForeignKey(
+            entity = CourtEntity::class,
+            parentColumns = ["name"],
+            childColumns = ["courtName"],
+            onDelete = ForeignKey.RESTRICT
+        )
+    ],
+    indices = [
+        Index("workshopId"),
+        Index(value = ["courtName", "date", "startMinutes", "endMinutes"]),
+        Index("status")
+    ]
+)
+data class WorkshopSessionEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val workshopId: Long,
+    val courtName: String,
+    val date: String,
+    val startMinutes: Int,
+    val endMinutes: Int,
+    val capacity: Int,
+    val status: String
 )
 
 @Entity(tableName = "accounts", indices = [Index(value = ["document"], unique = true)])

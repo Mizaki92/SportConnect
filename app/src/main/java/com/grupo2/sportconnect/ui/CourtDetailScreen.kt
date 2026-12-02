@@ -43,6 +43,7 @@ import java.time.format.DateTimeFormatter
 import java.time.temporal.TemporalAdjusters
 import java.util.Locale
 import com.grupo2.sportconnect.domain.model.Court
+import com.grupo2.sportconnect.domain.model.ActivityType
 import com.grupo2.sportconnect.domain.model.Reservation
 import com.grupo2.sportconnect.domain.model.ReservationRequest
 import com.grupo2.sportconnect.domain.model.SlotAvailability
@@ -265,7 +266,13 @@ internal fun CourtDetailScreen(
                         }
                         val status = when {
                             !reservationDataAvailable -> "Disponibilidad no disponible"
-                            reservationForSlot != null -> reservationForSlot.status.label
+                            reservationForSlot != null -> if (
+                                reservationForSlot.activityType == ActivityType.WORKSHOP
+                            ) {
+                                "Ocupada por taller: ${reservationForSlot.activityName}"
+                            } else {
+                                reservationForSlot.status.label
+                            }
                             slot.availability != SlotAvailability.AVAILABLE -> slot.availability.label
                             !canSelect -> "Conflicto con otra reserva"
                             else -> "Disponible"

@@ -7,13 +7,16 @@ import com.grupo2.sportconnect.domain.model.PasswordRecoveryRequest
 import com.grupo2.sportconnect.domain.model.Reservation
 import com.grupo2.sportconnect.domain.model.ReservationRequest
 import com.grupo2.sportconnect.domain.model.UserProfile
+import com.grupo2.sportconnect.domain.model.WorkshopSession
+import com.grupo2.sportconnect.domain.model.WorkshopSessionDraft
 import com.grupo2.sportconnect.domain.repository.AuthRepository
 import com.grupo2.sportconnect.domain.repository.CourtRepository
 import com.grupo2.sportconnect.domain.repository.RepositoryException
+import com.grupo2.sportconnect.domain.repository.WorkshopRepository
 
 class ApiCourtRepository(
     private val apiService: SportConnectApiService
-) : CourtRepository {
+) : CourtRepository, WorkshopRepository {
     override suspend fun getCourts(): List<Court> = apiService.getCourts()
     override suspend fun getReservations(): List<Reservation> = apiService.getReservations()
     override suspend fun getMyReservations(ownerEmail: String): List<Reservation> =
@@ -45,6 +48,21 @@ class ApiCourtRepository(
         reason: String
     ): Boolean =
         throw RepositoryException("La revisión de comprobantes requiere soporte del servicio remoto.")
+
+    override suspend fun getWorkshopSessions(): List<WorkshopSession> =
+        throw RepositoryException("Los talleres requieren soporte del servicio remoto.")
+
+    override suspend fun createWorkshopSession(
+        draft: WorkshopSessionDraft,
+        adminEmail: String
+    ): Boolean =
+        throw RepositoryException("La creación de talleres requiere soporte del servicio remoto.")
+
+    override suspend fun enrollWorkshopSession(sessionId: Long, ownerEmail: String): Boolean =
+        throw RepositoryException("La inscripción en talleres requiere soporte del servicio remoto.")
+
+    override suspend fun closeWorkshopSession(sessionId: Long, adminEmail: String): Boolean =
+        throw RepositoryException("La gestión de talleres requiere soporte del servicio remoto.")
 }
 
 class ApiAuthRepository(

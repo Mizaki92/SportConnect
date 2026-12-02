@@ -24,11 +24,26 @@ interface SportConnectDao {
     @Query("SELECT COUNT(*) FROM courts")
     suspend fun getCourtCount(): Int
 
+    @Query("SELECT COUNT(*) FROM courts WHERE name = :courtName")
+    suspend fun getCourtCountByName(courtName: String): Int
+
     @Query("SELECT * FROM reservations ORDER BY date, startMinutes")
     suspend fun getReservations(): List<ReservationEntity>
 
     @Query("SELECT * FROM reservations WHERE ownerEmail = :ownerEmail ORDER BY date, startMinutes")
     suspend fun getReservationsForOwner(ownerEmail: String): List<ReservationEntity>
+
+    @Query(
+        """
+        SELECT * FROM reservations
+        WHERE courtName = :courtName AND date = :date
+          AND status IN ('PENDING_RECEIPT', 'IN_REVIEW', 'CONFIRMED')
+        """
+    )
+    suspend fun getActiveReservationsForSpaceDate(
+        courtName: String,
+        date: String
+    ): List<ReservationEntity>
 
     @Query("SELECT * FROM reservations WHERE status = 'IN_REVIEW' ORDER BY date, startMinutes")
     suspend fun getPendingReceiptReviews(): List<ReservationEntity>
@@ -53,6 +68,58 @@ interface SportConnectDao {
         """
     )
     suspend fun expireReservations(nowEpochMillis: Long)
+
+    @Query("SELECT COUNT(*) FROM workshops")
+    suspend fun getWorkshopCount(): Int
+
+    @Insert
+    suspend fun insertWorkshop(workshop: WorkshopEntity): Long
+
+    @Insert
+    suspend fun insertWorkshopSession(session: WorkshopSessionEntity): Long
+
+    @Update
+    suspend fun updateWorkshopSession(session: WorkshopSessionEntity)
+
+    @Transaction
+    @Query("SELECT * FROM workshop_sessions ORDER BY date, startMinutes")
+    suspend fun getWorkshopSessions(): List<WorkshopSessionWithWorkshop>
+
+    @Transaction
+    @Query("SELECT * FROM workshop_sessions WHERE id = :sessionId LIMIT 1")
+    suspend fun getWorkshopSession(sessionId: Long): WorkshopSessionWithWorkshop?
+
+    @Query(
+        """
+        SELECT * FROM workshop_sessions
+        WHERE courtName = :courtName AND date = :date AND status != 'CANCELLED'
+          AND startMinutes < :endMinutes AND :startMinutes < endMinutes
+        """
+    )
+    suspend fun getOverlappingWorkshopSessions(
+        courtName: String,
+        date: String,
+        startMinutes: Int,
+        endMinutes: Int
+    ): List<WorkshopSessionEntity>
+
+    @Query(
+        """
+        SELECT COUNT(*) FROM reservations
+        WHERE workshopSessionId = :sessionId
+          AND status IN ('PENDING_RECEIPT', 'IN_REVIEW', 'CONFIRMED')
+        """
+    )
+    suspend fun getActiveEnrollmentCount(sessionId: Long): Int
+
+    @Query(
+        """
+        SELECT COUNT(*) FROM reservations
+        WHERE workshopSessionId = :sessionId AND ownerEmail = :ownerEmail
+          AND status IN ('PENDING_RECEIPT', 'IN_REVIEW', 'CONFIRMED')
+        """
+    )
+    suspend fun getActiveEnrollmentCountForOwner(sessionId: Long, ownerEmail: String): Int
 
     @Query("SELECT * FROM accounts WHERE email = :email LIMIT 1")
     suspend fun getAccountByEmail(email: String): AccountEntity?
@@ -90,4 +157,10 @@ data class AccountWithSports(
     @Embedded val account: AccountEntity,
     @Relation(parentColumn = "email", entityColumn = "email")
     val sports: List<AccountSportEntity>
+)
+
+data class WorkshopSessionWithWorkshop(
+    @Embedded val session: WorkshopSessionEntity,
+    @Relation(parentColumn = "workshopId", entityColumn = "id")
+    val workshop: WorkshopEntity
 )

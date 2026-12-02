@@ -9,9 +9,13 @@ import com.grupo2.sportconnect.data.local.CourtSlotEntity
 import com.grupo2.sportconnect.data.local.RecoveryRequestEntity
 import com.grupo2.sportconnect.data.local.ReservationEntity
 import com.grupo2.sportconnect.data.local.SportConnectDatabase
+import com.grupo2.sportconnect.data.local.WorkshopEntity
+import com.grupo2.sportconnect.data.local.WorkshopSessionEntity
+import com.grupo2.sportconnect.data.local.WorkshopSessionWithWorkshop
 import com.grupo2.sportconnect.data.security.LocalPasswordHasher
 import com.grupo2.sportconnect.data.security.PasswordDigest
 import com.grupo2.sportconnect.domain.model.AthleteRegistration
+import com.grupo2.sportconnect.domain.model.ActivityType
 import com.grupo2.sportconnect.domain.model.Court
 import com.grupo2.sportconnect.domain.model.PasswordRecoveryRequest
 import com.grupo2.sportconnect.domain.model.RecoveryIdentifierType
@@ -25,9 +29,16 @@ import com.grupo2.sportconnect.domain.model.SportProfile
 import com.grupo2.sportconnect.domain.model.TimeSlot
 import com.grupo2.sportconnect.domain.model.UserProfile
 import com.grupo2.sportconnect.domain.model.UserRole
+import com.grupo2.sportconnect.domain.model.Workshop
+import com.grupo2.sportconnect.domain.model.WorkshopSession
+import com.grupo2.sportconnect.domain.model.WorkshopSessionDraft
+import com.grupo2.sportconnect.domain.model.WorkshopSessionStatus
+import com.grupo2.sportconnect.domain.model.intervalsOverlap
+import com.grupo2.sportconnect.domain.model.isValidAt
 import com.grupo2.sportconnect.domain.repository.AuthRepository
 import com.grupo2.sportconnect.domain.repository.CourtRepository
 import com.grupo2.sportconnect.domain.repository.RepositoryException
+import com.grupo2.sportconnect.domain.repository.WorkshopRepository
 import com.grupo2.sportconnect.domain.usecase.IsReservationAvailableUseCase
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -35,6 +46,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.Clock
+import java.time.ZoneId
 import java.util.UUID
 
 class RoomSportConnectRepository(
@@ -42,7 +54,7 @@ class RoomSportConnectRepository(
     private val isReservationAvailable: IsReservationAvailableUseCase =
         IsReservationAvailableUseCase(),
     private val clock: Clock = Clock.systemUTC()
-) : CourtRepository, AuthRepository {
+) : CourtRepository, AuthRepository, WorkshopRepository {
     private val dao = database.sportConnectDao()
     private val initializationMutex = Mutex()
     @Volatile
@@ -95,6 +107,14 @@ class RoomSportConnectRepository(
         return dao.getPendingReceiptReviews().map { it.toDomain() }
     }
 
+    override suspend fun getWorkshopSessions(): List<WorkshopSession> {
+        initializeIfNeeded()
+        dao.expireReservations(clock.millis())
+        return dao.getWorkshopSessions().map { row ->
+            row.toDomain(dao.getActiveEnrollmentCount(row.session.id))
+        }
+    }
+
     override suspend fun requestReservation(
         request: ReservationRequest,
         ownerEmail: String
@@ -109,6 +129,15 @@ class RoomSportConnectRepository(
             }
             val activityStart = request.activityStartEpochMillis()
             if (activityStart <= now) return@withTransaction false
+            if (dao.getOverlappingWorkshopSessions(
+                    request.court.name,
+                    request.date.toString(),
+                    request.slot.startMinutes,
+                    request.slot.endMinutes
+                ).isNotEmpty()
+            ) {
+                return@withTransaction false
+            }
             val reservationsForCourt = dao.getReservations()
                 .filter { it.courtName == request.court.name }
                 .map(ReservationEntity::toDomain)
@@ -137,6 +166,103 @@ class RoomSportConnectRepository(
                     passToken = if (isFree) UUID.randomUUID().toString() else null
                 )
             )
+            true
+        }
+    }
+
+    override suspend fun createWorkshopSession(
+        draft: WorkshopSessionDraft,
+        adminEmail: String
+    ): Boolean {
+        initializeIfNeeded()
+        requireVenueAdmin(adminEmail)
+        if (!draft.isValidAt(clock.millis())) return false
+        return database.withTransaction {
+            if (dao.getCourtCountByName(draft.courtName) == 0) return@withTransaction false
+            val date = draft.date.toString()
+            val reservationConflict = dao.getActiveReservationsForSpaceDate(
+                draft.courtName,
+                date
+            ).any {
+                intervalsOverlap(
+                    it.startMinutes,
+                    it.endMinutes,
+                    draft.startMinutes,
+                    draft.endMinutes
+                )
+            }
+            val sessionConflict = dao.getOverlappingWorkshopSessions(
+                draft.courtName,
+                date,
+                draft.startMinutes,
+                draft.endMinutes
+            ).isNotEmpty()
+            if (reservationConflict || sessionConflict) return@withTransaction false
+
+            val workshopId = dao.insertWorkshop(draft.toWorkshopEntity())
+            dao.insertWorkshopSession(draft.toSessionEntity(workshopId))
+            true
+        }
+    }
+
+    override suspend fun enrollWorkshopSession(sessionId: Long, ownerEmail: String): Boolean {
+        initializeIfNeeded()
+        val normalizedEmail = ownerEmail.trim().lowercase()
+        return database.withTransaction {
+            val now = clock.millis()
+            dao.expireReservations(now)
+            val account = dao.getAccountByEmail(normalizedEmail)
+            if (account?.role != UserRole.ATHLETE.name) return@withTransaction false
+            val row = dao.getWorkshopSession(sessionId) ?: return@withTransaction false
+            val session = row.session
+            val workshop = row.workshop
+            val startsAt = session.date.toActivityStartEpochMillis(session.startMinutes)
+            if (session.status != WorkshopSessionStatus.OPEN.name ||
+                startsAt <= now ||
+                dao.getActiveEnrollmentCountForOwner(sessionId, normalizedEmail) > 0 ||
+                dao.getActiveEnrollmentCount(sessionId) >= session.capacity
+            ) {
+                return@withTransaction false
+            }
+            val isFree = workshop.pricePEN == 0
+            dao.insertReservation(
+                ReservationEntity(
+                    courtName = session.courtName,
+                    date = session.date,
+                    startMinutes = session.startMinutes,
+                    endMinutes = session.endMinutes,
+                    amountPEN = workshop.pricePEN,
+                    status = if (isFree) {
+                        ReservationStatus.CONFIRMED.name
+                    } else {
+                        ReservationStatus.PENDING_RECEIPT.name
+                    },
+                    ownerEmail = normalizedEmail,
+                    createdAtEpochMillis = now,
+                    receiptDeadlineEpochMillis = if (isFree) null else {
+                        minOf(now + RECEIPT_WINDOW_MILLIS, startsAt)
+                    },
+                    passToken = if (isFree) UUID.randomUUID().toString() else null,
+                    activityType = ActivityType.WORKSHOP.name,
+                    activityName = workshop.name,
+                    workshopSessionId = sessionId
+                )
+            )
+            true
+        }
+    }
+
+    override suspend fun closeWorkshopSession(sessionId: Long, adminEmail: String): Boolean {
+        initializeIfNeeded()
+        requireVenueAdmin(adminEmail)
+        return database.withTransaction {
+            val row = dao.getWorkshopSession(sessionId) ?: return@withTransaction false
+            if (row.session.status != WorkshopSessionStatus.OPEN.name ||
+                row.session.date.toActivityStartEpochMillis(row.session.startMinutes) <= clock.millis()
+            ) {
+                return@withTransaction false
+            }
+            dao.updateWorkshopSession(row.session.copy(status = WorkshopSessionStatus.CLOSED.name))
             true
         }
     }
@@ -337,6 +463,14 @@ class RoomSportConnectRepository(
                     dao.insertCourts(courts.map(Court::toEntity))
                     dao.insertCourtSlots(courts.flatMap(Court::toSlotEntities))
                 }
+                if (dao.getWorkshopCount() == 0) {
+                    val today = LocalDate.now(clock.withZone(SPORTCONNECT_ZONE))
+                    InMemorySportConnectRepository.demoWorkshopSessionDrafts(today)
+                        .forEach { draft ->
+                            val workshopId = dao.insertWorkshop(draft.toWorkshopEntity())
+                            dao.insertWorkshopSession(draft.toSessionEntity(workshopId))
+                        }
+                }
                 if (dao.getAccountByEmail(InMemorySportConnectRepository.DEMO_EMAIL) == null) {
                     seedDemoAccount(
                         email = InMemorySportConnectRepository.DEMO_EMAIL,
@@ -462,8 +596,62 @@ private fun ReservationEntity.toDomain() = Reservation(
     reviewDeadlineEpochMillis = reviewDeadlineEpochMillis,
     reviewReason = reviewReason,
     passToken = passToken,
-    cancellationLate = cancellationLate
+    cancellationLate = cancellationLate,
+    activityType = ActivityType.valueOf(activityType),
+    activityName = activityName.ifBlank { courtName },
+    workshopSessionId = workshopSessionId
 )
+
+private fun WorkshopSessionWithWorkshop.toDomain(enrolledCount: Int) = WorkshopSession(
+    id = session.id,
+    workshop = Workshop(
+        id = workshop.id,
+        name = workshop.name,
+        sport = workshop.sport,
+        description = workshop.description,
+        level = workshop.level,
+        requirements = workshop.requirements,
+        instructor = workshop.instructor,
+        pricePEN = workshop.pricePEN
+    ),
+    courtName = session.courtName,
+    date = LocalDate.parse(session.date),
+    startMinutes = session.startMinutes,
+    endMinutes = session.endMinutes,
+    capacity = session.capacity,
+    enrolledCount = enrolledCount,
+    status = WorkshopSessionStatus.valueOf(session.status)
+)
+
+private fun WorkshopSessionDraft.toWorkshopEntity() = WorkshopEntity(
+    name = workshopName.trim(),
+    sport = sport.trim(),
+    description = description.trim(),
+    level = level.trim(),
+    requirements = requirements.trim(),
+    instructor = instructor.trim(),
+    pricePEN = pricePEN
+)
+
+private fun WorkshopSessionDraft.toSessionEntity(workshopId: Long) = WorkshopSessionEntity(
+    workshopId = workshopId,
+    courtName = courtName.trim(),
+    date = date.toString(),
+    startMinutes = startMinutes,
+    endMinutes = endMinutes,
+    capacity = capacity,
+    status = WorkshopSessionStatus.OPEN.name
+)
+
+private fun String.toActivityStartEpochMillis(startMinutes: Int): Long =
+    LocalDate.parse(this).toActivityStartEpochMillis(startMinutes)
+
+private fun LocalDate.toActivityStartEpochMillis(startMinutes: Int): Long =
+    atStartOfDay()
+        .plusMinutes(startMinutes.toLong())
+        .atZone(SPORTCONNECT_ZONE)
+        .toInstant()
+        .toEpochMilli()
 
 private val ACTIVE_RESERVATION_STATUSES = setOf(
     ReservationStatus.PENDING_RECEIPT.name,
@@ -474,3 +662,4 @@ private val ACTIVE_RESERVATION_STATUSES = setOf(
 private const val RECEIPT_WINDOW_MILLIS = 30 * 60 * 1000L
 private const val REVIEW_WINDOW_MILLIS = 2 * 60 * 60 * 1000L
 private const val CANCELLATION_WINDOW_MILLIS = 2 * 60 * 60 * 1000L
+private val SPORTCONNECT_ZONE: ZoneId = ZoneId.of("America/Lima")

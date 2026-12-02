@@ -12,11 +12,13 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         CourtEntity::class,
         CourtSlotEntity::class,
         ReservationEntity::class,
+        WorkshopEntity::class,
+        WorkshopSessionEntity::class,
         AccountEntity::class,
         AccountSportEntity::class,
         RecoveryRequestEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class SportConnectDatabase : RoomDatabase() {
@@ -32,7 +34,7 @@ abstract class SportConnectDatabase : RoomDatabase() {
                     context.applicationContext,
                     SportConnectDatabase::class.java,
                     "sportconnect-local.db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build().also { instance = it }
             }
 
@@ -73,6 +75,58 @@ abstract class SportConnectDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE reservations ADD COLUMN cancellationLate INTEGER NOT NULL DEFAULT 0")
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_reservations_ownerEmail_date ON reservations(ownerEmail, date)")
                 db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_reservations_passToken ON reservations(passToken)")
+            }
+        }
+
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE reservations ADD COLUMN activityType TEXT NOT NULL DEFAULT 'COURT'")
+                db.execSQL("ALTER TABLE reservations ADD COLUMN activityName TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE reservations ADD COLUMN workshopSessionId INTEGER")
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_reservations_workshopSessionId ON reservations(workshopSessionId)"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS workshops (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        name TEXT NOT NULL,
+                        sport TEXT NOT NULL,
+                        description TEXT NOT NULL,
+                        level TEXT NOT NULL,
+                        requirements TEXT NOT NULL,
+                        instructor TEXT NOT NULL,
+                        pricePEN INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS workshop_sessions (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        workshopId INTEGER NOT NULL,
+                        courtName TEXT NOT NULL,
+                        date TEXT NOT NULL,
+                        startMinutes INTEGER NOT NULL,
+                        endMinutes INTEGER NOT NULL,
+                        capacity INTEGER NOT NULL,
+                        status TEXT NOT NULL,
+                        FOREIGN KEY(workshopId) REFERENCES workshops(id)
+                            ON UPDATE NO ACTION ON DELETE CASCADE,
+                        FOREIGN KEY(courtName) REFERENCES courts(name)
+                            ON UPDATE NO ACTION ON DELETE RESTRICT
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_workshop_sessions_workshopId ON workshop_sessions(workshopId)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_workshop_sessions_courtName_date_startMinutes_endMinutes ON workshop_sessions(courtName, date, startMinutes, endMinutes)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_workshop_sessions_status ON workshop_sessions(status)"
+                )
             }
         }
     }

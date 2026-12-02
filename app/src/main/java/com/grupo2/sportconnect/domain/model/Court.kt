@@ -58,6 +58,11 @@ enum class ReservationStatus(val label: String) {
     CANCELLED("Cancelada")
 }
 
+enum class ActivityType {
+    COURT,
+    WORKSHOP
+}
+
 data class Reservation(
     val courtName: String,
     val date: LocalDate,
@@ -73,7 +78,10 @@ data class Reservation(
     val reviewDeadlineEpochMillis: Long? = null,
     val reviewReason: String? = null,
     val passToken: String? = null,
-    val cancellationLate: Boolean = false
+    val cancellationLate: Boolean = false,
+    val activityType: ActivityType = ActivityType.COURT,
+    val activityName: String = courtName,
+    val workshopSessionId: Long? = null
 ) {
     fun activityStartEpochMillis(): Long =
         date.atStartOfDay()

@@ -53,6 +53,7 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import com.grupo2.sportconnect.domain.model.Reservation
 import com.grupo2.sportconnect.domain.model.ReservationStatus
+import com.grupo2.sportconnect.domain.model.ActivityType
 import com.grupo2.sportconnect.domain.model.UserProfile
 import com.grupo2.sportconnect.domain.model.activityStartEpochMillis
 import com.grupo2.sportconnect.domain.repository.RepositoryException
@@ -131,7 +132,7 @@ internal fun MyActivitiesScreen(
         }
         if (reservations.isEmpty() && error == null) {
             Text(
-                "Todavía no tienes reservas.",
+                "Todavía no tienes actividades.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
@@ -147,17 +148,10 @@ internal fun MyActivitiesScreen(
                                 Text("Adjuntar comprobante")
                             }
                             if (reservation.isActivityUpcoming()) {
-                                if (reservation.isActivityUpcoming()) {
-                                    OutlinedButton(onClick = {
-                                        cancellationReservationId = reservation.id
-                                    }) {
-                                        Text("Cancelar")
-                                    }
-                                } else {
-                                    Text(
-                                        "La actividad ya inició; no se puede cancelar.",
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                                OutlinedButton(onClick = {
+                                    cancellationReservationId = reservation.id
+                                }) {
+                                    Text("Cancelar")
                                 }
                             } else {
                                 Text(
@@ -175,10 +169,17 @@ internal fun MyActivitiesScreen(
                             ) {
                                 PassQr(reservation.passToken)
                             }
-                            OutlinedButton(onClick = {
-                                cancellationReservationId = reservation.id
-                            }) {
-                                Text("Cancelar")
+                            if (reservation.isActivityUpcoming()) {
+                                OutlinedButton(onClick = {
+                                    cancellationReservationId = reservation.id
+                                }) {
+                                    Text("Cancelar")
+                                }
+                            } else {
+                                Text(
+                                    "La actividad ya inició; no se puede cancelar.",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
                     }
@@ -215,7 +216,7 @@ internal fun MyActivitiesScreen(
         val reservation = reservations.firstOrNull { it.id == reservationId }
         AlertDialog(
             onDismissRequest = { cancellationReservationId = null },
-            title = { Text("Cancelar reserva") },
+            title = { Text("Cancelar actividad") },
             text = {
                 Text(
                     if (reservation?.isLateCancellation() == true) {
@@ -371,7 +372,14 @@ private fun ReservationCard(reservation: Reservation, content: @Composable () ->
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text(reservation.courtName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text(
+                reservation.activityName,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+            if (reservation.activityType == ActivityType.WORKSHOP) {
+                Text("Taller · ${reservation.courtName}")
+            }
             Text(
                 "${reservation.date.format(DateTimeFormatter.ofPattern("EEEE d MMMM", Locale.forLanguageTag("es-PE")))} · " +
                     "${formatMinutes(reservation.startMinutes)}–${formatMinutes(reservation.endMinutes)}"

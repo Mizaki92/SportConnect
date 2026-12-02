@@ -9,6 +9,7 @@ import com.grupo2.sportconnect.data.repository.InMemorySportConnectRepository
 import com.grupo2.sportconnect.data.repository.RoomSportConnectRepository
 import com.grupo2.sportconnect.domain.repository.AuthRepository
 import com.grupo2.sportconnect.domain.repository.CourtRepository
+import com.grupo2.sportconnect.domain.repository.WorkshopRepository
 import com.grupo2.sportconnect.domain.usecase.GetCourtsUseCase
 import com.grupo2.sportconnect.domain.usecase.GetMyReservationsUseCase
 import com.grupo2.sportconnect.domain.usecase.GetPendingReceiptReviewsUseCase
@@ -24,6 +25,10 @@ import com.grupo2.sportconnect.domain.usecase.ReviewReservationReceiptUseCase
 import com.grupo2.sportconnect.domain.usecase.SearchCourtsUseCase
 import com.grupo2.sportconnect.domain.usecase.SubmitReservationReceiptUseCase
 import com.grupo2.sportconnect.domain.usecase.UpdateProfileUseCase
+import com.grupo2.sportconnect.domain.usecase.GetWorkshopSessionsUseCase
+import com.grupo2.sportconnect.domain.usecase.CreateWorkshopSessionUseCase
+import com.grupo2.sportconnect.domain.usecase.EnrollWorkshopSessionUseCase
+import com.grupo2.sportconnect.domain.usecase.CloseWorkshopSessionUseCase
 
 class SportConnectContainer private constructor(
     val demoCredentialsHint: String?,
@@ -41,7 +46,11 @@ class SportConnectContainer private constructor(
     val getProfile: GetProfileUseCase,
     val updateProfile: UpdateProfileUseCase,
     val registerAthlete: RegisterAthleteUseCase,
-    val requestPasswordRecovery: RequestPasswordRecoveryUseCase
+    val requestPasswordRecovery: RequestPasswordRecoveryUseCase,
+    val getWorkshopSessions: GetWorkshopSessionsUseCase,
+    val createWorkshopSession: CreateWorkshopSessionUseCase,
+    val enrollWorkshopSession: EnrollWorkshopSessionUseCase,
+    val closeWorkshopSession: CloseWorkshopSessionUseCase
 ) {
     companion object {
         fun createDemo(context: Context): SportConnectContainer {
@@ -50,6 +59,7 @@ class SportConnectContainer private constructor(
             )
             return create(
                 courtRepository = repository,
+                workshopRepository = repository,
                 authRepository = repository,
                 demoCredentialsHint = "Deportista: ${InMemorySportConnectRepository.DEMO_EMAIL} · " +
                     "${InMemorySportConnectRepository.DEMO_PASSWORD}\n" +
@@ -58,15 +68,19 @@ class SportConnectContainer private constructor(
             )
         }
 
-        fun createWithApi(apiService: SportConnectApiService): SportConnectContainer =
-            create(
-                courtRepository = ApiCourtRepository(apiService),
+        fun createWithApi(apiService: SportConnectApiService): SportConnectContainer {
+            val repository = ApiCourtRepository(apiService)
+            return create(
+                courtRepository = repository,
+                workshopRepository = repository,
                 authRepository = ApiAuthRepository(apiService),
                 demoCredentialsHint = null
             )
+        }
 
         private fun create(
             courtRepository: CourtRepository,
+            workshopRepository: WorkshopRepository,
             authRepository: AuthRepository,
             demoCredentialsHint: String?
         ): SportConnectContainer {
@@ -86,7 +100,11 @@ class SportConnectContainer private constructor(
                 getProfile = GetProfileUseCase(authRepository),
                 updateProfile = UpdateProfileUseCase(authRepository),
                 registerAthlete = RegisterAthleteUseCase(authRepository),
-                requestPasswordRecovery = RequestPasswordRecoveryUseCase(authRepository)
+                requestPasswordRecovery = RequestPasswordRecoveryUseCase(authRepository),
+                getWorkshopSessions = GetWorkshopSessionsUseCase(workshopRepository),
+                createWorkshopSession = CreateWorkshopSessionUseCase(workshopRepository),
+                enrollWorkshopSession = EnrollWorkshopSessionUseCase(workshopRepository),
+                closeWorkshopSession = CloseWorkshopSessionUseCase(workshopRepository)
             )
         }
     }

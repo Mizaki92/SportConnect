@@ -58,11 +58,14 @@ import com.grupo2.sportconnect.domain.model.SlotAvailability
 import com.grupo2.sportconnect.domain.model.TimeSlot
 import com.grupo2.sportconnect.domain.model.UserProfile
 import com.grupo2.sportconnect.domain.model.UserRole
+import com.grupo2.sportconnect.domain.model.WorkshopSessionStatus
+import com.grupo2.sportconnect.domain.model.toScheduleOccupancy
 import com.grupo2.sportconnect.domain.usecase.GetCourtsUseCase
 import com.grupo2.sportconnect.domain.usecase.GetReservationsUseCase
 import com.grupo2.sportconnect.domain.usecase.IsReservationAvailableUseCase
 import com.grupo2.sportconnect.domain.usecase.RequestReservationUseCase
 import com.grupo2.sportconnect.domain.usecase.SearchCourtsUseCase
+import com.grupo2.sportconnect.domain.usecase.GetWorkshopSessionsUseCase
 import com.grupo2.sportconnect.domain.repository.RepositoryException
 
 @Composable
@@ -70,13 +73,15 @@ fun ExploreScreen(
     onLoginClick: () -> Unit = {},
     getCourts: GetCourtsUseCase,
     getReservations: GetReservationsUseCase,
+    getWorkshopSessions: GetWorkshopSessionsUseCase,
     searchCourts: SearchCourtsUseCase,
     isReservationAvailable: IsReservationAvailableUseCase,
     requestReservation: RequestReservationUseCase,
     currentUser: UserProfile? = null,
     onProfileClick: () -> Unit = onLoginClick,
     onMyActivitiesClick: () -> Unit = {},
-    onAdminReviewClick: () -> Unit = {}
+    onAdminReviewClick: () -> Unit = {},
+    onWorkshopsClick: () -> Unit = {}
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     var selectedSport by rememberSaveable { mutableStateOf("Todos") }
@@ -91,11 +96,13 @@ fun ExploreScreen(
     val days = listOf("Hoy", "Mañana", "Fin de semana")
     val filteredCourts = searchCourts(courts, query, selectedSport, selectedDay)
     val colors = MaterialTheme.colorScheme
-    androidx.compose.runtime.LaunchedEffect(getCourts, getReservations) {
+    androidx.compose.runtime.LaunchedEffect(getCourts, getReservations, getWorkshopSessions) {
         isLoading = true
         try {
             courts = getCourts()
-            demoReservations = getReservations()
+            demoReservations = getReservations() + getWorkshopSessions()
+                .filter { it.status != WorkshopSessionStatus.CANCELLED }
+                .map { it.toScheduleOccupancy() }
             reservationDataAvailable = true
             loadError = null
         } catch (exception: RepositoryException) {
@@ -122,7 +129,11 @@ fun ExploreScreen(
             onRequestReservation = { request ->
                 val ownerEmail = currentUser?.email ?: return@CourtDetailScreen false
                 val created = requestReservation(request, ownerEmail)
-                if (created) demoReservations = getReservations()
+                if (created) {
+                    demoReservations = getReservations() + getWorkshopSessions()
+                        .filter { it.status != WorkshopSessionStatus.CANCELLED }
+                        .map { it.toScheduleOccupancy() }
+                }
                 created
             }
         )
@@ -146,6 +157,14 @@ fun ExploreScreen(
             ) {
                 item {
                     Header(profile = currentUser, onProfileClick = onProfileClick)
+                }
+                item {
+                    OutlinedButton(
+                        onClick = onWorkshopsClick,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Explorar talleres y sesiones")
+                    }
                 }
                 if (currentUser != null) {
                     item {
