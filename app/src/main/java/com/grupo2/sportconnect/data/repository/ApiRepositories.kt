@@ -11,6 +11,8 @@ import com.grupo2.sportconnect.domain.model.CommunityGameDraft
 import com.grupo2.sportconnect.domain.model.PasswordRecoveryRequest
 import com.grupo2.sportconnect.domain.model.Reservation
 import com.grupo2.sportconnect.domain.model.ReservationRequest
+import com.grupo2.sportconnect.domain.model.SpaceBlock
+import com.grupo2.sportconnect.domain.model.SpaceBlockDraft
 import com.grupo2.sportconnect.domain.model.UserProfile
 import com.grupo2.sportconnect.domain.model.WorkshopSession
 import com.grupo2.sportconnect.domain.model.WorkshopSessionDraft
@@ -140,6 +142,29 @@ class ApiCourtRepository(
         reason: String
     ): Boolean =
         throw RepositoryException("La cancelación de sesiones requiere soporte del servicio remoto.")
+
+    override suspend fun getSpaceBlocks(adminEmail: String): List<SpaceBlock> =
+        throw RepositoryException("La gestión de bloqueos requiere soporte del servicio remoto.")
+
+    override suspend fun createSpaceBlock(
+        adminEmail: String,
+        draft: SpaceBlockDraft
+    ): Boolean =
+        throw RepositoryException("La gestión de bloqueos requiere soporte del servicio remoto.")
+
+    override suspend fun removeSpaceBlock(
+        adminEmail: String,
+        blockId: Long,
+        reason: String
+    ): Boolean =
+        throw RepositoryException("La gestión de bloqueos requiere soporte del servicio remoto.")
+
+    override suspend fun updateCourtCapacity(
+        adminEmail: String,
+        courtName: String,
+        capacity: Int
+    ): Boolean =
+        throw RepositoryException("La gestión de capacidad requiere soporte del servicio remoto.")
 }
 
 class ApiAuthRepository(

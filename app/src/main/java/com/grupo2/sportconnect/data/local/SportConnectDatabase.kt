@@ -11,6 +11,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     entities = [
         CourtEntity::class,
         CourtSlotEntity::class,
+        SpaceBlockEntity::class,
         ReservationEntity::class,
         WorkshopEntity::class,
         WorkshopSessionEntity::class,
@@ -22,7 +23,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         AccountSportEntity::class,
         RecoveryRequestEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class SportConnectDatabase : RoomDatabase() {
@@ -43,7 +44,8 @@ abstract class SportConnectDatabase : RoomDatabase() {
                     MIGRATION_2_3,
                     MIGRATION_3_4,
                     MIGRATION_4_5,
-                    MIGRATION_5_6
+                    MIGRATION_5_6,
+                    MIGRATION_6_7
                 )
                     .build().also { instance = it }
             }
@@ -247,6 +249,37 @@ abstract class SportConnectDatabase : RoomDatabase() {
                 )
                 db.execSQL(
                     "CREATE INDEX IF NOT EXISTS index_attendance_audit_createdAtEpochMillis ON attendance_audit(createdAtEpochMillis)"
+                )
+            }
+        }
+
+        private val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS space_blocks (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        courtName TEXT NOT NULL,
+                        date TEXT NOT NULL,
+                        startMinutes INTEGER NOT NULL,
+                        endMinutes INTEGER NOT NULL,
+                        reason TEXT NOT NULL,
+                        createdByEmail TEXT NOT NULL,
+                        createdAtEpochMillis INTEGER NOT NULL,
+                        isActive INTEGER NOT NULL DEFAULT 1,
+                        removedByEmail TEXT,
+                        removedAtEpochMillis INTEGER,
+                        removalReason TEXT,
+                        FOREIGN KEY(courtName) REFERENCES courts(name)
+                            ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_space_blocks_courtName_date_startMinutes_endMinutes ON space_blocks(courtName, date, startMinutes, endMinutes)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_space_blocks_isActive ON space_blocks(isActive)"
                 )
             }
         }

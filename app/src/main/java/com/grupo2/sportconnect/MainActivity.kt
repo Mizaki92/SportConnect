@@ -152,6 +152,10 @@ class MainActivity : ComponentActivity() {
                             closeWorkshopAttendance = container.closeWorkshopAttendance,
                             cancelReservation = container.cancelReservationByAdmin,
                             cancelWorkshopSession = container.cancelWorkshopSessionByAdmin,
+                            getSpaceBlocks = container.getSpaceBlocks,
+                            createSpaceBlock = container.createSpaceBlock,
+                            removeSpaceBlock = container.removeSpaceBlock,
+                            updateCourtCapacity = container.updateCourtCapacity,
                             onReceiptReview = { destination = "receipt-review" },
                             onBack = { destination = "explore" }
                         )

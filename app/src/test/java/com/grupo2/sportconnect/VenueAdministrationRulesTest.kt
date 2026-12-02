@@ -6,6 +6,8 @@ import com.grupo2.sportconnect.domain.model.AttendanceStatus
 import com.grupo2.sportconnect.domain.model.CommunityGameDraft
 import com.grupo2.sportconnect.domain.model.ReservationRequest
 import com.grupo2.sportconnect.domain.model.ReservationStatus
+import com.grupo2.sportconnect.domain.model.SpaceBlockDraft
+import com.grupo2.sportconnect.domain.model.CommunityGameStatus
 import com.grupo2.sportconnect.domain.repository.RepositoryException
 import java.time.Clock
 import java.time.Instant
@@ -213,6 +215,103 @@ class VenueAdministrationRulesTest {
         assertEquals(ReservationStatus.CANCELLED, enrollment.status)
         assertEquals("Mantenimiento del espacio", enrollment.cancellationReason)
         assertEquals(null, enrollment.passToken)
+    }
+
+    @Test
+    fun spaceBlockCancelsAffectedReservationAndGameAndCanBeRemoved() = runBlocking {
+        val repository = newRepository()
+        val reservation = makeConfirmedReservation(repository)
+        assertTrue(
+            repository.createCommunityGame(
+                CommunityGameDraft(
+                    reservationId = reservation.id,
+                    level = "Inicial",
+                    description = "Partida afectada por cierre",
+                    confirmedFriends = 0,
+                    openSlots = 1,
+                    contributionPEN = 0
+                ),
+                InMemorySportConnectRepository.DEMO_EMAIL
+            )
+        )
+        val draft = SpaceBlockDraft(
+            courtName = reservation.courtName,
+            date = reservation.date,
+            startMinutes = reservation.startMinutes,
+            endMinutes = reservation.endMinutes,
+            reason = "Mantenimiento"
+        )
+
+        assertTrue(
+            repository.createSpaceBlock(
+                InMemorySportConnectRepository.DEMO_ADMIN_EMAIL,
+                draft
+            )
+        )
+        val cancelled = repository.getMyReservations(
+            InMemorySportConnectRepository.DEMO_EMAIL
+        ).single()
+        assertEquals(ReservationStatus.CANCELLED, cancelled.status)
+        assertEquals(null, cancelled.passToken)
+        assertEquals("Mantenimiento", cancelled.cancellationReason)
+        assertEquals(
+            CommunityGameStatus.CANCELLED,
+            repository.getMyCommunityGames(InMemorySportConnectRepository.DEMO_EMAIL)
+                .single().status
+        )
+
+        val block = repository.getSpaceBlocks(InMemorySportConnectRepository.DEMO_ADMIN_EMAIL)
+            .single()
+        assertTrue(repository.getCourts().single { it.name == block.courtName }
+            .blockedIntervals.any { it.id == block.id })
+        assertTrue(
+            repository.removeSpaceBlock(
+                InMemorySportConnectRepository.DEMO_ADMIN_EMAIL,
+                block.id,
+                "Mantenimiento concluido"
+            )
+        )
+        assertTrue(repository.getCourts().single { it.name == block.courtName }
+            .blockedIntervals.isEmpty())
+    }
+
+    @Test
+    fun reducingCapacityRespectsCurrentParticipantsAndPreventsNewOverflow() = runBlocking {
+        val repository = newRepository()
+        val reservation = makeConfirmedReservation(repository)
+        registerAthlete(repository, "capacidad@example.com", "12345678")
+        assertTrue(
+            repository.createCommunityGame(
+                CommunityGameDraft(
+                    reservationId = reservation.id,
+                    level = "Inicial",
+                    description = "Partida con capacidad ajustable",
+                    confirmedFriends = 1,
+                    openSlots = 2,
+                    contributionPEN = 0
+                ),
+                InMemorySportConnectRepository.DEMO_EMAIL
+            )
+        )
+        val game = repository.getOpenCommunityGames().single()
+
+        assertFalse(
+            repository.updateCourtCapacity(
+                InMemorySportConnectRepository.DEMO_ADMIN_EMAIL,
+                reservation.courtName,
+                1
+            )
+        )
+        assertTrue(
+            repository.updateCourtCapacity(
+                InMemorySportConnectRepository.DEMO_ADMIN_EMAIL,
+                reservation.courtName,
+                2
+            )
+        )
+        val updatedGame = repository.getOpenCommunityGames().single()
+        assertEquals(0, updatedGame.availablePlaces)
+        assertFalse(repository.joinCommunityGame(game.id, "capacidad@example.com"))
     }
 
     private suspend fun makeConfirmedReservation(

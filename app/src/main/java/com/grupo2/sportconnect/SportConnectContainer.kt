@@ -47,6 +47,10 @@ import com.grupo2.sportconnect.domain.usecase.CloseAttendanceUseCase
 import com.grupo2.sportconnect.domain.usecase.CloseWorkshopAttendanceUseCase
 import com.grupo2.sportconnect.domain.usecase.CancelReservationByAdminUseCase
 import com.grupo2.sportconnect.domain.usecase.CancelWorkshopSessionByAdminUseCase
+import com.grupo2.sportconnect.domain.usecase.GetSpaceBlocksUseCase
+import com.grupo2.sportconnect.domain.usecase.CreateSpaceBlockUseCase
+import com.grupo2.sportconnect.domain.usecase.RemoveSpaceBlockUseCase
+import com.grupo2.sportconnect.domain.usecase.UpdateCourtCapacityUseCase
 
 class SportConnectContainer private constructor(
     val demoCredentialsHint: String?,
@@ -84,7 +88,11 @@ class SportConnectContainer private constructor(
     val closeAttendance: CloseAttendanceUseCase,
     val closeWorkshopAttendance: CloseWorkshopAttendanceUseCase,
     val cancelReservationByAdmin: CancelReservationByAdminUseCase,
-    val cancelWorkshopSessionByAdmin: CancelWorkshopSessionByAdminUseCase
+    val cancelWorkshopSessionByAdmin: CancelWorkshopSessionByAdminUseCase,
+    val getSpaceBlocks: GetSpaceBlocksUseCase,
+    val createSpaceBlock: CreateSpaceBlockUseCase,
+    val removeSpaceBlock: RemoveSpaceBlockUseCase,
+    val updateCourtCapacity: UpdateCourtCapacityUseCase
 ) {
     companion object {
         fun createDemo(context: Context): SportConnectContainer {
@@ -162,7 +170,11 @@ class SportConnectContainer private constructor(
                 cancelReservationByAdmin = CancelReservationByAdminUseCase(venueAdminRepository),
                 cancelWorkshopSessionByAdmin = CancelWorkshopSessionByAdminUseCase(
                     venueAdminRepository
-                )
+                ),
+                getSpaceBlocks = GetSpaceBlocksUseCase(venueAdminRepository),
+                createSpaceBlock = CreateSpaceBlockUseCase(venueAdminRepository),
+                removeSpaceBlock = RemoveSpaceBlockUseCase(venueAdminRepository),
+                updateCourtCapacity = UpdateCourtCapacityUseCase(venueAdminRepository)
             )
         }
     }

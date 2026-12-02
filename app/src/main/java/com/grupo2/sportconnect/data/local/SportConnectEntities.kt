@@ -41,6 +41,36 @@ data class CourtSlotEntity(
 )
 
 @Entity(
+    tableName = "space_blocks",
+    foreignKeys = [
+        ForeignKey(
+            entity = CourtEntity::class,
+            parentColumns = ["name"],
+            childColumns = ["courtName"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["courtName", "date", "startMinutes", "endMinutes"]),
+        Index("isActive")
+    ]
+)
+data class SpaceBlockEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val courtName: String,
+    val date: String,
+    val startMinutes: Int,
+    val endMinutes: Int,
+    val reason: String,
+    val createdByEmail: String,
+    val createdAtEpochMillis: Long,
+    @ColumnInfo(defaultValue = "1") val isActive: Boolean = true,
+    val removedByEmail: String? = null,
+    val removedAtEpochMillis: Long? = null,
+    val removalReason: String? = null
+)
+
+@Entity(
     tableName = "reservations",
     indices = [
         Index(value = ["courtName", "date", "startMinutes", "endMinutes"]),

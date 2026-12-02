@@ -7,6 +7,8 @@ import com.grupo2.sportconnect.data.local.SportConnectDatabase
 import com.grupo2.sportconnect.data.repository.InMemorySportConnectRepository
 import com.grupo2.sportconnect.data.repository.RoomSportConnectRepository
 import com.grupo2.sportconnect.domain.model.ReservationRequest
+import com.grupo2.sportconnect.domain.model.ReservationStatus
+import com.grupo2.sportconnect.domain.model.SpaceBlockDraft
 import com.grupo2.sportconnect.domain.model.AthleteRegistration
 import com.grupo2.sportconnect.domain.model.CommunityGameDraft
 import com.grupo2.sportconnect.domain.model.CommunityGameStatus
@@ -14,6 +16,7 @@ import com.grupo2.sportconnect.domain.model.AttendanceStatus
 import com.grupo2.sportconnect.domain.model.GameMembershipStatus
 import com.grupo2.sportconnect.domain.model.SportLevel
 import com.grupo2.sportconnect.domain.model.SportProfile
+import com.grupo2.sportconnect.domain.model.SlotAvailability
 import com.grupo2.sportconnect.domain.model.UserRole
 import com.grupo2.sportconnect.domain.model.WorkshopSessionDraft
 import java.time.Clock
@@ -360,6 +363,130 @@ class RoomSportConnectRepositoryTest {
             repository.getMyCommunityGames(InMemorySportConnectRepository.DEMO_EMAIL)
                 .single().status
         )
+    }
+
+    @Test
+    fun spaceBlockPersistsCancelsReservationAndGuardsNewRequests() = runBlocking {
+        val clock = Clock.fixed(Instant.parse("2030-04-07T12:00:00Z"), ZoneOffset.UTC)
+        val repository = RoomSportConnectRepository(database, clock = clock)
+        val court = repository.getCourts().first { it.hourlyPricePEN == 0 }
+        val slot = court.scheduleByDay.values.flatten().first {
+            it.availability == SlotAvailability.AVAILABLE
+        }
+        val date = LocalDate.of(2030, 5, 1)
+        val request = ReservationRequest(court, "Hoy", date, slot)
+        assertTrue(repository.requestReservation(request, InMemorySportConnectRepository.DEMO_EMAIL))
+        val reservation = repository.getMyReservations(
+            InMemorySportConnectRepository.DEMO_EMAIL
+        ).single()
+        val draft = SpaceBlockDraft(
+            courtName = court.name,
+            date = date,
+            startMinutes = slot.startMinutes,
+            endMinutes = slot.endMinutes,
+            reason = "Mantenimiento instrumentado"
+        )
+
+        assertTrue(
+            repository.createSpaceBlock(
+                InMemorySportConnectRepository.DEMO_ADMIN_EMAIL,
+                draft
+            )
+        )
+        val persistedRepository = RoomSportConnectRepository(database, clock = clock)
+        assertEquals(
+            ReservationStatus.CANCELLED,
+            persistedRepository.getMyReservations(
+                InMemorySportConnectRepository.DEMO_EMAIL
+            ).single().status
+        )
+        val block = persistedRepository.getSpaceBlocks(
+            InMemorySportConnectRepository.DEMO_ADMIN_EMAIL
+        ).single()
+        assertTrue(
+            persistedRepository.getCourts().single { it.name == court.name }
+                .blockedIntervals.any { it.id == block.id }
+        )
+        assertFalse(
+            persistedRepository.requestReservation(
+                request,
+                InMemorySportConnectRepository.DEMO_EMAIL
+            )
+        )
+        assertTrue(
+            persistedRepository.removeSpaceBlock(
+                InMemorySportConnectRepository.DEMO_ADMIN_EMAIL,
+                block.id,
+                "Trabajo finalizado"
+            )
+        )
+        assertTrue(
+            persistedRepository.requestReservation(
+                request,
+                InMemorySportConnectRepository.DEMO_EMAIL
+            )
+        )
+    }
+
+    @Test
+    fun capacityUpdateKeepsExistingCommitmentsAndRestrictsGameJoins() = runBlocking {
+        val clock = Clock.fixed(Instant.parse("2030-04-07T12:00:00Z"), ZoneOffset.UTC)
+        val repository = RoomSportConnectRepository(database, clock = clock)
+        val court = repository.getCourts().first { it.hourlyPricePEN == 0 }
+        val slot = court.scheduleByDay.values.flatten().first {
+            it.availability == SlotAvailability.AVAILABLE
+        }
+        val request = ReservationRequest(court, "Hoy", LocalDate.of(2030, 5, 1), slot)
+        assertTrue(repository.requestReservation(request, InMemorySportConnectRepository.DEMO_EMAIL))
+        val reservation = repository.getMyReservations(
+            InMemorySportConnectRepository.DEMO_EMAIL
+        ).single()
+        assertTrue(
+            repository.registerAthlete(
+                AthleteRegistration(
+                    firstName = "Jugador",
+                    lastName = "Capacidad",
+                    document = "12345679",
+                    phone = "900000004",
+                    email = "capacidad-room@example.com",
+                    district = "Lima",
+                    password = "Sport123",
+                    confirmation = "Sport123",
+                    termsAccepted = true
+                )
+            )
+        )
+        assertTrue(
+            repository.createCommunityGame(
+                CommunityGameDraft(
+                    reservationId = reservation.id,
+                    level = "Inicial",
+                    description = "Capacidad dinámica",
+                    confirmedFriends = 1,
+                    openSlots = 2,
+                    contributionPEN = 0
+                ),
+                InMemorySportConnectRepository.DEMO_EMAIL
+            )
+        )
+        val game = repository.getOpenCommunityGames().single()
+
+        assertFalse(
+            repository.updateCourtCapacity(
+                InMemorySportConnectRepository.DEMO_ADMIN_EMAIL,
+                court.name,
+                1
+            )
+        )
+        assertTrue(
+            repository.updateCourtCapacity(
+                InMemorySportConnectRepository.DEMO_ADMIN_EMAIL,
+                court.name,
+                2
+            )
+        )
+        assertEquals(0, repository.getOpenCommunityGames().single().availablePlaces)
+        assertFalse(repository.joinCommunityGame(game.id, "capacidad-room@example.com"))
     }
 
     private class MutableClock(private var current: Instant) : Clock() {

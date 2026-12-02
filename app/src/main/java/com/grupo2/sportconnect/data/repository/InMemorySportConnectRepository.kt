@@ -17,6 +17,8 @@ import com.grupo2.sportconnect.domain.model.PasswordRecoveryRequest
 import com.grupo2.sportconnect.domain.model.Reservation
 import com.grupo2.sportconnect.domain.model.ReservationRequest
 import com.grupo2.sportconnect.domain.model.ReservationStatus
+import com.grupo2.sportconnect.domain.model.SpaceBlock
+import com.grupo2.sportconnect.domain.model.SpaceBlockDraft
 import com.grupo2.sportconnect.domain.model.RecoveryIdentifierType
 import com.grupo2.sportconnect.domain.model.SlotAvailability
 import com.grupo2.sportconnect.domain.model.SportLevel
@@ -51,7 +53,7 @@ class InMemorySportConnectRepository(
 ) : CourtRepository, AuthRepository, WorkshopRepository, CommunityGameRepository,
     VenueAdminRepository {
     private val lock = Any()
-    private val courts = demoCourts()
+    private val courts = demoCourts().toMutableList()
     private val reservations = mutableListOf<Reservation>()
     private var nextReservationId = 1L
     private val workshopSessions = mutableListOf<WorkshopSession>()
@@ -90,13 +92,24 @@ class InMemorySportConnectRepository(
     private val attendanceRecords = mutableMapOf<Pair<Long, String>, StoredAttendance>()
     private val attendanceAudit = mutableListOf<AttendanceAuditEntry>()
     private var nextAttendanceAuditId = 1L
+    private val spaceBlocks = mutableListOf<SpaceBlock>()
+    private var nextSpaceBlockId = 1L
 
     init {
         demoWorkshopSessionDrafts(LocalDate.now(clock.withZone(SPORTCONNECT_ZONE)))
             .forEach(::addWorkshopSession)
     }
 
-    override suspend fun getCourts(): List<Court> = courts
+    override suspend fun getCourts(): List<Court> =
+        synchronized(lock) {
+            courts.map { court ->
+                court.copy(
+                    blockedIntervals = spaceBlocks.filter {
+                        it.isActive && it.courtName == court.name
+                    }
+                )
+            }
+        }
 
     override suspend fun getWorkshopSessions(): List<WorkshopSession> =
         synchronized(lock) {
@@ -207,7 +220,9 @@ class InMemorySportConnectRepository(
                 reservation.activityStartEpochMillis() <= clock.millis() ||
                 game.organizerEmail == normalizedEmail ||
                 stored.membershipStatuses[normalizedEmail] == GameMembershipStatus.JOINED ||
-                game.participants.size >= game.openSlots
+                game.participants.size >= game.openSlots ||
+                1 + game.confirmedFriends + game.participants.size >=
+                    (courts.firstOrNull { it.name == game.courtName }?.capacity ?: 0)
             ) {
                 return@synchronized false
             }
@@ -269,7 +284,21 @@ class InMemorySportConnectRepository(
         adminEmail: String
     ): Boolean = synchronized(lock) {
         requireVenueAdmin(adminEmail)
-        if (!draft.isValidAt(clock.millis()) || courts.none { it.name == draft.courtName }) {
+        val court = courts.firstOrNull { it.name == draft.courtName }
+        if (!draft.isValidAt(clock.millis()) ||
+            court == null ||
+            draft.capacity > court.capacity ||
+            spaceBlocks.any { block ->
+                block.isActive && block.courtName == draft.courtName &&
+                    block.date == draft.date &&
+                    intervalsOverlap(
+                        block.startMinutes,
+                        block.endMinutes,
+                        draft.startMinutes,
+                        draft.endMinutes
+                    )
+            }
+        ) {
             return@synchronized false
         }
         val reservationConflict = reservations.any { reservation ->
@@ -632,6 +661,177 @@ class InMemorySportConnectRepository(
         true
     }
 
+    override suspend fun getSpaceBlocks(adminEmail: String): List<SpaceBlock> =
+        synchronized(lock) {
+            requireVenueAdmin(adminEmail)
+            spaceBlocks.sortedWith(compareBy(SpaceBlock::date, SpaceBlock::startMinutes))
+        }
+
+    override suspend fun createSpaceBlock(
+        adminEmail: String,
+        draft: SpaceBlockDraft
+    ): Boolean = synchronized(lock) {
+        requireVenueAdmin(adminEmail)
+        val now = clock.millis()
+        if (draft.reason.isBlank() ||
+            draft.startMinutes !in 0 until 1440 ||
+            draft.endMinutes !in 1..1440 ||
+            draft.startMinutes >= draft.endMinutes ||
+            draft.date.toActivityStartEpochMillis(draft.startMinutes) <= now
+        ) {
+            return@synchronized false
+        }
+        if (courts.none { it.name == draft.courtName } ||
+            spaceBlocks.any { block ->
+                block.isActive && block.courtName == draft.courtName &&
+                    block.date == draft.date &&
+                    intervalsOverlap(
+                        block.startMinutes,
+                        block.endMinutes,
+                        draft.startMinutes,
+                        draft.endMinutes
+                    )
+            }
+        ) {
+            return@synchronized false
+        }
+        val reason = draft.reason.trim()
+        val normalizedAdmin = adminEmail.trim().lowercase()
+        val dateReservations = reservations.filter {
+            it.courtName == draft.courtName && it.date == draft.date &&
+                it.status in ACTIVE_RESERVATION_STATUSES &&
+                intervalsOverlap(
+                    it.startMinutes,
+                    it.endMinutes,
+                    draft.startMinutes,
+                    draft.endMinutes
+                )
+        }
+        val affectedSessions = workshopSessions.withIndex()
+            .filter { (_, session) ->
+                session.courtName == draft.courtName &&
+                    session.status != WorkshopSessionStatus.CANCELLED &&
+                    session.date == draft.date &&
+                    intervalsOverlap(
+                        session.startMinutes,
+                        session.endMinutes,
+                        draft.startMinutes,
+                        draft.endMinutes
+                    )
+            }
+        val cancelledAt = clock.millis()
+        affectedSessions.forEach { (index, session) ->
+            workshopSessions[index] = session.copy(
+                status = WorkshopSessionStatus.CANCELLED,
+                cancellationReason = reason,
+                cancelledByEmail = normalizedAdmin,
+                cancelledAtEpochMillis = cancelledAt
+            )
+        }
+        dateReservations.forEach { reservation ->
+            val index = reservations.indexOfFirst { it.id == reservation.id }
+            if (index >= 0) {
+                reservations[index] = reservation.copy(
+                    status = ReservationStatus.CANCELLED,
+                    passToken = null,
+                    cancellationLate = false,
+                    cancellationReason = reason,
+                    cancelledByEmail = normalizedAdmin,
+                    cancelledAtEpochMillis = cancelledAt
+                )
+                if (reservation.activityType == ActivityType.COURT) {
+                    cancelLinkedGame(reservation.id)
+                }
+            }
+        }
+        spaceBlocks += SpaceBlock(
+            id = nextSpaceBlockId++,
+            courtName = draft.courtName,
+            date = draft.date,
+            startMinutes = draft.startMinutes,
+            endMinutes = draft.endMinutes,
+            reason = reason,
+            createdByEmail = normalizedAdmin,
+            createdAtEpochMillis = cancelledAt,
+            isActive = true
+        )
+        true
+    }
+
+    override suspend fun removeSpaceBlock(
+        adminEmail: String,
+        blockId: Long,
+        reason: String
+    ): Boolean = synchronized(lock) {
+        requireVenueAdmin(adminEmail)
+        val index = spaceBlocks.indexOfFirst { it.id == blockId }
+        if (index < 0 || reason.isBlank()) return@synchronized false
+        val block = spaceBlocks[index]
+        if (!block.isActive ||
+            block.date.toActivityStartEpochMillis(block.startMinutes) <= clock.millis()
+        ) {
+            return@synchronized false
+        }
+        spaceBlocks[index] = block.copy(
+            isActive = false,
+            removedByEmail = adminEmail.trim().lowercase(),
+            removedAtEpochMillis = clock.millis(),
+            removalReason = reason.trim()
+        )
+        true
+    }
+
+    override suspend fun updateCourtCapacity(
+        adminEmail: String,
+        courtName: String,
+        capacity: Int
+    ): Boolean = synchronized(lock) {
+        requireVenueAdmin(adminEmail)
+        if (capacity <= 0) return@synchronized false
+        val courtIndex = courts.indexOfFirst { it.name == courtName }
+        if (courtIndex < 0) return@synchronized false
+        val now = clock.millis()
+        for (stored in communityGames) {
+            val game = stored.game
+            val reservation = reservations.firstOrNull { it.id == game.reservationId }
+            if (game.courtName == courtName &&
+                game.status != CommunityGameStatus.CANCELLED &&
+                reservation?.status == ReservationStatus.CONFIRMED &&
+                reservation.activityStartEpochMillis() > now &&
+                capacity < 1 + game.confirmedFriends + game.participants.size
+            ) {
+                return@synchronized false
+            }
+        }
+        for (session in workshopSessions) {
+            if (session.courtName == courtName &&
+                session.status != WorkshopSessionStatus.CANCELLED &&
+                session.activityStartEpochMillis() > now &&
+                activeEnrollmentCount(session.id) > capacity
+            ) {
+                return@synchronized false
+            }
+        }
+        val court = courts[courtIndex]
+        courts[courtIndex] = court.copy(capacity = capacity)
+        communityGames.forEach { stored ->
+            if (stored.game.courtName == courtName) {
+                stored.game = stored.game.copy(courtCapacity = capacity)
+            }
+        }
+        workshopSessions.indices
+            .filter {
+                workshopSessions[it].courtName == courtName &&
+                    workshopSessions[it].status != WorkshopSessionStatus.CANCELLED &&
+                    workshopSessions[it].capacity > capacity
+            }
+            .forEach { index ->
+                workshopSessions[index] =
+                    workshopSessions[index].copy(capacity = capacity)
+            }
+        true
+    }
+
     override suspend fun requestReservation(
         request: ReservationRequest,
         ownerEmail: String
@@ -641,7 +841,18 @@ class InMemorySportConnectRepository(
             val normalizedEmail = ownerEmail.trim().lowercase()
             val now = clock.millis()
             val activityStart = request.activityStartEpochMillis()
-            if (accounts[normalizedEmail] == null || activityStart <= now) {
+            if (accounts[normalizedEmail] == null || activityStart <= now ||
+                spaceBlocks.any { block ->
+                    block.isActive && block.courtName == request.court.name &&
+                        block.date == request.date &&
+                        intervalsOverlap(
+                            block.startMinutes,
+                            block.endMinutes,
+                            request.slot.startMinutes,
+                            request.slot.endMinutes
+                        )
+                }
+            ) {
                 return@synchronized false
             }
             val scheduleOccupancies = reservations + workshopSessions
@@ -1167,6 +1378,13 @@ private const val RECEIPT_WINDOW_MILLIS = 30 * 60 * 1000L
 private const val REVIEW_WINDOW_MILLIS = 2 * 60 * 60 * 1000L
 private const val CANCELLATION_WINDOW_MILLIS = 2 * 60 * 60 * 1000L
 private val SPORTCONNECT_ZONE: ZoneId = ZoneId.of("America/Lima")
+
+private fun LocalDate.toActivityStartEpochMillis(startMinutes: Int): Long =
+    atStartOfDay()
+        .plusMinutes(startMinutes.toLong())
+        .atZone(SPORTCONNECT_ZONE)
+        .toInstant()
+        .toEpochMilli()
 
 private fun Reservation.activityEndEpochMillis(): Long =
     date.atStartOfDay()

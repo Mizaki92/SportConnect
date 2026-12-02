@@ -52,6 +52,8 @@ import com.grupo2.sportconnect.domain.model.AttendanceAuditEntry
 import com.grupo2.sportconnect.domain.model.AttendanceStatus
 import com.grupo2.sportconnect.domain.model.Court
 import com.grupo2.sportconnect.domain.model.ReservationStatus
+import com.grupo2.sportconnect.domain.model.SpaceBlock
+import com.grupo2.sportconnect.domain.model.SpaceBlockDraft
 import com.grupo2.sportconnect.domain.model.UserProfile
 import com.grupo2.sportconnect.domain.model.WorkshopSession
 import com.grupo2.sportconnect.domain.model.WorkshopSessionStatus
@@ -67,13 +69,19 @@ import com.grupo2.sportconnect.domain.usecase.GetAdminAgendaUseCase
 import com.grupo2.sportconnect.domain.usecase.GetAdminWorkshopSessionsUseCase
 import com.grupo2.sportconnect.domain.usecase.GetAttendanceAuditUseCase
 import com.grupo2.sportconnect.domain.usecase.GetCourtsUseCase
+import com.grupo2.sportconnect.domain.usecase.GetSpaceBlocksUseCase
+import com.grupo2.sportconnect.domain.usecase.CreateSpaceBlockUseCase
+import com.grupo2.sportconnect.domain.usecase.RemoveSpaceBlockUseCase
 import com.grupo2.sportconnect.domain.usecase.RecordManualAttendanceUseCase
+import com.grupo2.sportconnect.domain.usecase.UpdateCourtCapacityUseCase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.time.Instant
+import java.time.DateTimeException
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -92,6 +100,10 @@ internal fun VenueAdminScreen(
     closeWorkshopAttendance: CloseWorkshopAttendanceUseCase,
     cancelReservation: CancelReservationByAdminUseCase,
     cancelWorkshopSession: CancelWorkshopSessionByAdminUseCase,
+    getSpaceBlocks: GetSpaceBlocksUseCase,
+    createSpaceBlock: CreateSpaceBlockUseCase,
+    removeSpaceBlock: RemoveSpaceBlockUseCase,
+    updateCourtCapacity: UpdateCourtCapacityUseCase,
     onReceiptReview: () -> Unit,
     onBack: () -> Unit
 ) {
@@ -101,22 +113,36 @@ internal fun VenueAdminScreen(
     var agenda by remember { mutableStateOf(emptyList<AdminAgendaItem>()) }
     var sessions by remember { mutableStateOf(emptyList<WorkshopSession>()) }
     var audit by remember { mutableStateOf(emptyList<AttendanceAuditEntry>()) }
+    var spaceBlocks by remember { mutableStateOf(emptyList<SpaceBlock>()) }
     var selectedVenue by rememberSaveable { mutableStateOf("Todas") }
+    var selectedCourtName by rememberSaveable { mutableStateOf("") }
+    var capacityValue by rememberSaveable { mutableStateOf("") }
+    var blockDate by rememberSaveable { mutableStateOf(LocalDate.now(SPORTCONNECT_ZONE).plusDays(1).toString()) }
+    var blockStart by rememberSaveable { mutableStateOf("08:00") }
+    var blockEnd by rememberSaveable { mutableStateOf("09:00") }
+    var blockReason by rememberSaveable { mutableStateOf("") }
     var showAllDates by rememberSaveable { mutableStateOf(false) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
     var attendanceAction by remember { mutableStateOf<AttendanceAction?>(null) }
     var cancellationAction by remember { mutableStateOf<CancellationAction?>(null) }
+    var blockRemovalAction by remember { mutableStateOf<SpaceBlock?>(null) }
+    var blockRemovalReason by rememberSaveable { mutableStateOf("") }
     var reason by rememberSaveable { mutableStateOf("") }
 
     val refresh: suspend () -> Unit = {
         loading = true
         try {
             courts = getCourts()
+            if (selectedCourtName.isBlank() && courts.isNotEmpty()) {
+                selectedCourtName = courts.first().name
+                capacityValue = courts.first().capacity.toString()
+            }
             agenda = getAgenda(profile.email)
             sessions = getWorkshopSessions(profile.email)
             audit = getAttendanceAudit(profile.email).take(30)
+            spaceBlocks = getSpaceBlocks(profile.email)
             error = null
         } catch (exception: RepositoryException) {
             error = exception.userMessage
@@ -252,6 +278,188 @@ internal fun VenueAdminScreen(
                             onClick = { showAllDates = true },
                             label = { Text("Todas las fechas") }
                         )
+                    }
+                }
+            }
+            item {
+                Card {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("Capacidad de canchas", style = MaterialTheme.typography.titleMedium)
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            courts.forEach { court ->
+                                FilterChip(
+                                    selected = selectedCourtName == court.name,
+                                    onClick = {
+                                        selectedCourtName = court.name
+                                        capacityValue = court.capacity.toString()
+                                    },
+                                    label = { Text(court.name) }
+                                )
+                            }
+                        }
+                        OutlinedTextField(
+                            value = capacityValue,
+                            onValueChange = { capacityValue = it },
+                            label = { Text("Capacidad máxima de personas") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Button(
+                            onClick = {
+                                val capacity = capacityValue.toIntOrNull()
+                                if (capacity == null) {
+                                    error = "Ingresa una capacidad entera válida."
+                                } else {
+                                    scope.launch {
+                                        try {
+                                            val updated = updateCourtCapacity(
+                                                profile.email,
+                                                selectedCourtName,
+                                                capacity
+                                            )
+                                            message = if (updated) {
+                                                "Capacidad actualizada."
+                                            } else {
+                                                "No se puede reducir: existen actividades o participantes que exceden esa capacidad."
+                                            }
+                                            refresh()
+                                        } catch (exception: RepositoryException) {
+                                            error = exception.userMessage
+                                        }
+                                    }
+                                }
+                            },
+                            enabled = selectedCourtName.isNotBlank()
+                        ) {
+                            Text("Guardar capacidad")
+                        }
+                    }
+                }
+            }
+            item {
+                Card {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("Bloquear intervalo", style = MaterialTheme.typography.titleMedium)
+                        Text("La clausura cancela reservas o sesiones afectadas y libera sus pases.")
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            courts.forEach { court ->
+                                FilterChip(
+                                    selected = selectedCourtName == court.name,
+                                    onClick = {
+                                        selectedCourtName = court.name
+                                        capacityValue = court.capacity.toString()
+                                    },
+                                    label = { Text(court.name) }
+                                )
+                            }
+                        }
+                        OutlinedTextField(
+                            value = blockDate,
+                            onValueChange = { blockDate = it },
+                            label = { Text("Fecha (AAAA-MM-DD)") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = blockStart,
+                                onValueChange = { blockStart = it },
+                                label = { Text("Inicio (HH:mm)") },
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = blockEnd,
+                                onValueChange = { blockEnd = it },
+                                label = { Text("Fin (HH:mm)") },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        OutlinedTextField(
+                            value = blockReason,
+                            onValueChange = { blockReason = it },
+                            label = { Text("Motivo obligatorio") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Button(
+                            onClick = {
+                                try {
+                                    val date = LocalDate.parse(blockDate.trim())
+                                    val start = LocalTime.parse(blockStart.trim())
+                                    val end = LocalTime.parse(blockEnd.trim())
+                                    val draft = SpaceBlockDraft(
+                                        courtName = selectedCourtName,
+                                        date = date,
+                                        startMinutes = start.hour * 60 + start.minute,
+                                        endMinutes = end.hour * 60 + end.minute,
+                                        reason = blockReason.trim()
+                                    )
+                                    scope.launch {
+                                        try {
+                                            val created = createSpaceBlock(profile.email, draft)
+                                            message = if (created) {
+                                                "Intervalo bloqueado; las actividades afectadas fueron canceladas."
+                                            } else {
+                                                "No se creó el bloqueo: revisa la fecha, horario y que no exista otro bloqueo superpuesto."
+                                            }
+                                            if (created) {
+                                                blockReason = ""
+                                                refresh()
+                                            }
+                                        } catch (exception: RepositoryException) {
+                                            error = exception.userMessage
+                                        }
+                                    }
+                                } catch (exception: DateTimeException) {
+                                    error = "Usa una fecha válida (AAAA-MM-DD) y horas válidas (HH:mm)."
+                                }
+                            },
+                            enabled = selectedCourtName.isNotBlank() && blockReason.isNotBlank()
+                        ) {
+                            Text("Crear bloqueo")
+                        }
+                    }
+                }
+            }
+            item {
+                Text("Bloqueos de horario (${spaceBlocks.size})", style = MaterialTheme.typography.titleLarge)
+            }
+            if (spaceBlocks.isEmpty() && !loading) {
+                item { Text("No hay bloqueos registrados.") }
+            }
+            items(spaceBlocks, key = { "space-block-${it.id}" }) { block ->
+                Card {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            "${block.courtName} · ${block.date} · ${minutesToTime(block.startMinutes)}–${minutesToTime(block.endMinutes)}",
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(block.reason)
+                        Text(if (block.isActive) "Activo" else "Retirado")
+                        if (block.isActive) {
+                            OutlinedButton(
+                                onClick = {
+                                    blockRemovalAction = block
+                                    blockRemovalReason = ""
+                                }
+                            ) {
+                                Text("Retirar bloqueo")
+                            }
+                        } else {
+                            block.removalReason?.let { Text("Retiro: $it") }
+                        }
                     }
                 }
             }
@@ -483,7 +691,50 @@ internal fun VenueAdminScreen(
             }
         )
     }
+
+    blockRemovalAction?.let { block ->
+        AlertDialog(
+            onDismissRequest = { blockRemovalAction = null },
+            title = { Text("Retirar bloqueo") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Retirar el bloqueo no restaura actividades previamente canceladas.")
+                    OutlinedTextField(
+                        value = blockRemovalReason,
+                        onValueChange = { blockRemovalReason = it },
+                        label = { Text("Motivo obligatorio") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = blockRemovalReason.isNotBlank(),
+                    onClick = {
+                        val removalReason = blockRemovalReason.trim()
+                        blockRemovalAction = null
+                        scope.launch {
+                            try {
+                                val removed = removeSpaceBlock(profile.email, block.id, removalReason)
+                                message = if (removed) "Bloqueo retirado."
+                                else "No se pudo retirar el bloqueo; quizá ya inició o fue retirado."
+                                refresh()
+                            } catch (exception: RepositoryException) {
+                                error = exception.userMessage
+                            }
+                        }
+                    }
+                ) { Text("Retirar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { blockRemovalAction = null }) { Text("Cancelar") }
+            }
+        )
+    }
 }
+
+private fun minutesToTime(minutes: Int): String =
+    "%02d:%02d".format(Locale.ROOT, minutes / 60, minutes % 60)
 
 @Composable
 private fun AdminReservationCard(

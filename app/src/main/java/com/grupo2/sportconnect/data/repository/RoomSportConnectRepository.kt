@@ -14,6 +14,7 @@ import com.grupo2.sportconnect.data.local.CommunityGameWithReservation
 import com.grupo2.sportconnect.data.local.RecoveryRequestEntity
 import com.grupo2.sportconnect.data.local.ReservationEntity
 import com.grupo2.sportconnect.data.local.SportConnectDatabase
+import com.grupo2.sportconnect.data.local.SpaceBlockEntity
 import com.grupo2.sportconnect.data.local.WorkshopEntity
 import com.grupo2.sportconnect.data.local.WorkshopSessionEntity
 import com.grupo2.sportconnect.data.local.WorkshopSessionWithWorkshop
@@ -38,6 +39,8 @@ import com.grupo2.sportconnect.domain.model.Reservation
 import com.grupo2.sportconnect.domain.model.ReservationRequest
 import com.grupo2.sportconnect.domain.model.ReservationStatus
 import com.grupo2.sportconnect.domain.model.SlotAvailability
+import com.grupo2.sportconnect.domain.model.SpaceBlock
+import com.grupo2.sportconnect.domain.model.SpaceBlockDraft
 import com.grupo2.sportconnect.domain.model.activityStartEpochMillis
 import com.grupo2.sportconnect.domain.model.SportLevel
 import com.grupo2.sportconnect.domain.model.SportProfile
@@ -100,7 +103,10 @@ class RoomSportConnectRepository(
                                 availability = SlotAvailability.valueOf(slot.availability)
                             )
                         }
-                    }
+                    },
+                blockedIntervals = dao.getActiveSpaceBlocks(row.court.name).map {
+                    it.toDomain()
+                }
             )
         }
     }
@@ -416,6 +422,189 @@ class RoomSportConnectRepository(
         }
     }
 
+    override suspend fun getSpaceBlocks(adminEmail: String): List<SpaceBlock> {
+        initializeIfNeeded()
+        requireVenueAdmin(adminEmail)
+        return dao.getSpaceBlocks().map(SpaceBlockEntity::toDomain)
+    }
+
+    override suspend fun createSpaceBlock(
+        adminEmail: String,
+        draft: SpaceBlockDraft
+    ): Boolean {
+        initializeIfNeeded()
+        requireVenueAdmin(adminEmail)
+        if (draft.reason.isBlank() ||
+            draft.startMinutes !in 0 until 1440 ||
+            draft.endMinutes !in 1..1440 ||
+            draft.startMinutes >= draft.endMinutes ||
+            draft.date.toActivityStartEpochMillis(draft.startMinutes) <= clock.millis()
+        ) {
+            return false
+        }
+        return database.withTransaction {
+            val court = dao.getCourt(draft.courtName) ?: return@withTransaction false
+            val date = draft.date.toString()
+            if (dao.getOverlappingSpaceBlock(
+                    court.name,
+                    date,
+                    draft.startMinutes,
+                    draft.endMinutes
+                ) != null
+            ) {
+                return@withTransaction false
+            }
+            val now = clock.millis()
+            val reason = draft.reason.trim()
+            val admin = adminEmail.trim().lowercase()
+            val affectedReservations = dao.getActiveReservationsForSpaceDate(court.name, date)
+                .filter {
+                    intervalsOverlap(
+                        it.startMinutes,
+                        it.endMinutes,
+                        draft.startMinutes,
+                        draft.endMinutes
+                    )
+                }
+            val affectedSessions = dao.getOverlappingWorkshopSessions(
+                court.name,
+                date,
+                draft.startMinutes,
+                draft.endMinutes
+            )
+            affectedSessions.forEach { session ->
+                dao.updateWorkshopSession(
+                    session.copy(
+                        status = WorkshopSessionStatus.CANCELLED.name,
+                        cancellationReason = reason,
+                        cancelledByEmail = admin,
+                        cancelledAtEpochMillis = now
+                    )
+                )
+                dao.getActiveWorkshopEnrollments(session.id).forEach { enrollment ->
+                    dao.updateReservation(
+                        enrollment.copy(
+                            status = ReservationStatus.CANCELLED.name,
+                            passToken = null,
+                            cancellationLate = false,
+                            cancellationReason = reason,
+                            cancelledByEmail = admin,
+                            cancelledAtEpochMillis = now
+                        )
+                    )
+                }
+            }
+            affectedReservations.forEach { reservation ->
+                dao.updateReservation(
+                    reservation.copy(
+                        status = ReservationStatus.CANCELLED.name,
+                        passToken = null,
+                        cancellationLate = false,
+                        cancellationReason = reason,
+                        cancelledByEmail = admin,
+                        cancelledAtEpochMillis = now
+                    )
+                )
+                if (reservation.activityType == ActivityType.COURT.name) {
+                    dao.getCommunityGameForReservation(reservation.id)?.let { game ->
+                        dao.updateCommunityGame(
+                            game.copy(status = CommunityGameStatus.CANCELLED.name)
+                        )
+                        dao.cancelCommunityGameParticipants(game.id)
+                    }
+                }
+            }
+            dao.insertSpaceBlock(
+                SpaceBlockEntity(
+                    courtName = court.name,
+                    date = date,
+                    startMinutes = draft.startMinutes,
+                    endMinutes = draft.endMinutes,
+                    reason = reason,
+                    createdByEmail = admin,
+                    createdAtEpochMillis = now
+                )
+            )
+            true
+        }
+    }
+
+    override suspend fun removeSpaceBlock(
+        adminEmail: String,
+        blockId: Long,
+        reason: String
+    ): Boolean {
+        initializeIfNeeded()
+        requireVenueAdmin(adminEmail)
+        return database.withTransaction {
+            val block = dao.getSpaceBlock(blockId)
+                ?: return@withTransaction false
+            val now = clock.millis()
+            if (reason.isBlank() || !block.isActive ||
+                block.date.toActivityStartEpochMillis(block.startMinutes) <= now
+            ) {
+                return@withTransaction false
+            }
+            dao.updateSpaceBlock(
+                block.copy(
+                    isActive = false,
+                    removedByEmail = adminEmail.trim().lowercase(),
+                    removedAtEpochMillis = now,
+                    removalReason = reason.trim()
+                )
+            )
+            true
+        }
+    }
+
+    override suspend fun updateCourtCapacity(
+        adminEmail: String,
+        courtName: String,
+        capacity: Int
+    ): Boolean {
+        initializeIfNeeded()
+        requireVenueAdmin(adminEmail)
+        if (capacity <= 0) return false
+        return database.withTransaction {
+            val court = dao.getCourt(courtName) ?: return@withTransaction false
+            if (capacity == court.capacity) return@withTransaction true
+            val now = clock.millis()
+            for (game in dao.getCommunityGames()) {
+                if (game.status == CommunityGameStatus.CANCELLED.name) continue
+                val reservation = dao.getReservation(game.reservationId) ?: continue
+                if (reservation.courtName != courtName ||
+                    reservation.status != ReservationStatus.CONFIRMED.name ||
+                    reservation.toDomain().activityStartEpochMillis() <= now
+                ) {
+                    continue
+                }
+                val committedPlaces = 1 + game.confirmedFriends +
+                    dao.getCommunityGameParticipantCount(game.id)
+                if (capacity < committedPlaces) return@withTransaction false
+            }
+            for (session in dao.getWorkshopSessions()) {
+                if (session.session.courtName == courtName &&
+                    session.session.status != WorkshopSessionStatus.CANCELLED.name &&
+                    session.session.date.toActivityStartEpochMillis(session.session.startMinutes) > now &&
+                    dao.getActiveEnrollmentCount(session.session.id) > capacity
+                ) {
+                    return@withTransaction false
+                }
+            }
+            dao.updateCourt(court.copy(capacity = capacity))
+            dao.getWorkshopSessions()
+                .filter {
+                    it.session.courtName == courtName &&
+                        it.session.status != WorkshopSessionStatus.CANCELLED.name &&
+                        it.session.capacity > capacity
+                }
+                .forEach { row ->
+                    dao.updateWorkshopSession(row.session.copy(capacity = capacity))
+                }
+            true
+        }
+    }
+
     override suspend fun getWorkshopSessions(): List<WorkshopSession> {
         initializeIfNeeded()
         dao.expireReservations(clock.millis())
@@ -508,13 +697,17 @@ class RoomSportConnectRepository(
             val now = clock.millis()
             val account = dao.getAccountByEmail(normalizedEmail)
             val existingMembership = dao.getCommunityGameMembership(gameId, normalizedEmail)
+            val court = dao.getCourt(reservation.courtName)
             if (account?.role != UserRole.ATHLETE.name ||
                 game.status != CommunityGameStatus.OPEN.name ||
                 reservation.status != ReservationStatus.CONFIRMED.name ||
                 reservation.toDomain().activityStartEpochMillis() <= now ||
                 game.organizerEmail == normalizedEmail ||
                 existingMembership?.status == GameMembershipStatus.JOINED.name ||
-                dao.getCommunityGameParticipantCount(gameId) >= game.openSlots
+                dao.getCommunityGameParticipantCount(gameId) >= game.openSlots ||
+                court == null ||
+                1 + game.confirmedFriends + dao.getCommunityGameParticipantCount(gameId) >=
+                    court.capacity
             ) {
                 return@withTransaction false
             }
@@ -595,6 +788,15 @@ class RoomSportConnectRepository(
             }
             val activityStart = request.activityStartEpochMillis()
             if (activityStart <= now) return@withTransaction false
+            if (dao.getOverlappingSpaceBlock(
+                    request.court.name,
+                    request.date.toString(),
+                    request.slot.startMinutes,
+                    request.slot.endMinutes
+                ) != null
+            ) {
+                return@withTransaction false
+            }
             if (dao.getOverlappingWorkshopSessions(
                     request.court.name,
                     request.date.toString(),
@@ -644,7 +846,17 @@ class RoomSportConnectRepository(
         requireVenueAdmin(adminEmail)
         if (!draft.isValidAt(clock.millis())) return false
         return database.withTransaction {
-            if (dao.getCourtCountByName(draft.courtName) == 0) return@withTransaction false
+            val court = dao.getCourt(draft.courtName) ?: return@withTransaction false
+            if (draft.capacity > court.capacity ||
+                dao.getOverlappingSpaceBlock(
+                    draft.courtName,
+                    draft.date.toString(),
+                    draft.startMinutes,
+                    draft.endMinutes
+                ) != null
+            ) {
+                return@withTransaction false
+            }
             val date = draft.date.toString()
             val reservationConflict = dao.getActiveReservationsForSpaceDate(
                 draft.courtName,
@@ -1245,6 +1457,21 @@ private fun ReservationEntity.toDomain() = Reservation(
     cancellationReason = cancellationReason,
     cancelledByEmail = cancelledByEmail,
     cancelledAtEpochMillis = cancelledAtEpochMillis
+)
+
+private fun SpaceBlockEntity.toDomain() = SpaceBlock(
+    id = id,
+    courtName = courtName,
+    date = LocalDate.parse(date),
+    startMinutes = startMinutes,
+    endMinutes = endMinutes,
+    reason = reason,
+    createdByEmail = createdByEmail,
+    createdAtEpochMillis = createdAtEpochMillis,
+    isActive = isActive,
+    removedByEmail = removedByEmail,
+    removedAtEpochMillis = removedAtEpochMillis,
+    removalReason = removalReason
 )
 
 private fun WorkshopSessionWithWorkshop.toDomain(enrolledCount: Int) = WorkshopSession(

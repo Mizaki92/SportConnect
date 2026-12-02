@@ -13,13 +13,37 @@ data class Court(
     val hourlyPricePEN: Int,
     val capacity: Int,
     val conditions: String,
-    val scheduleByDay: Map<String, List<TimeSlot>>
+    val scheduleByDay: Map<String, List<TimeSlot>>,
+    val blockedIntervals: List<SpaceBlock> = emptyList()
 ) {
     val availableDays: Set<String>
         get() = scheduleByDay
             .filterValues { slots -> slots.any { it.availability == SlotAvailability.AVAILABLE } }
             .keys
 }
+
+data class SpaceBlock(
+    val id: Long,
+    val courtName: String,
+    val date: LocalDate,
+    val startMinutes: Int,
+    val endMinutes: Int,
+    val reason: String,
+    val createdByEmail: String,
+    val createdAtEpochMillis: Long,
+    val isActive: Boolean,
+    val removedByEmail: String? = null,
+    val removedAtEpochMillis: Long? = null,
+    val removalReason: String? = null
+)
+
+data class SpaceBlockDraft(
+    val courtName: String,
+    val date: LocalDate,
+    val startMinutes: Int,
+    val endMinutes: Int,
+    val reason: String
+)
 
 enum class SlotAvailability(val label: String) {
     AVAILABLE("Disponible"),

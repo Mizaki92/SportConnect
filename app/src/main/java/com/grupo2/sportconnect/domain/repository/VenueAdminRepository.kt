@@ -3,6 +3,8 @@ package com.grupo2.sportconnect.domain.repository
 import com.grupo2.sportconnect.domain.model.AdminAgendaItem
 import com.grupo2.sportconnect.domain.model.AttendanceAuditEntry
 import com.grupo2.sportconnect.domain.model.AttendanceStatus
+import com.grupo2.sportconnect.domain.model.SpaceBlock
+import com.grupo2.sportconnect.domain.model.SpaceBlockDraft
 import com.grupo2.sportconnect.domain.model.WorkshopSession
 
 interface VenueAdminRepository {
@@ -35,4 +37,8 @@ interface VenueAdminRepository {
         sessionId: Long,
         reason: String
     ): Boolean
+    suspend fun getSpaceBlocks(adminEmail: String): List<SpaceBlock>
+    suspend fun createSpaceBlock(adminEmail: String, draft: SpaceBlockDraft): Boolean
+    suspend fun removeSpaceBlock(adminEmail: String, blockId: Long, reason: String): Boolean
+    suspend fun updateCourtCapacity(adminEmail: String, courtName: String, capacity: Int): Boolean
 }

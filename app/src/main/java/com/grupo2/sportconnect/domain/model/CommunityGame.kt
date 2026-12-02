@@ -40,7 +40,10 @@ data class CommunityGame(
 ) {
     val availablePlaces: Int
         get() = if (status == CommunityGameStatus.OPEN) {
-            (openSlots - participants.size).coerceAtLeast(0)
+            minOf(
+                openSlots - participants.size,
+                courtCapacity - committedPlaces
+            ).coerceAtLeast(0)
         } else {
             0
         }

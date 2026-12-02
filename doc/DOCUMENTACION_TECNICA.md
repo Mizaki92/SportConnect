@@ -49,11 +49,12 @@ El alcance implementado en el repositorio es un prototipo local. La app usa Room
 | Busco Equipo y aportes informativos | Publicación desde reserva confirmada, filtros, unión/salida y cierre local | `CommunityGamesScreen` |
 | Agenda y asistencia administrativa | Agenda por sede/fecha, validación de QR desde imagen, asistencia manual, cierres y correcciones auditadas | `VenueAdminScreen`, `VenueAdminRepository` |
 | Cancelación por sede | Cancela reservas o sesiones futuras con motivo, invalida pases y actualiza partidas ligadas | `RoomSportConnectRepository`, `InMemorySportConnectRepository` |
-| Gestión de espacios, bloqueos y restricciones por inasistencia | Pendiente | RF20 y RN12–RN14 todavía no están cubiertos |
+| Edición de capacidad y bloqueos horarios fechados | Implementada localmente; bloquea reservas y sesiones, cancela actividades afectadas e invalida pases | `VenueAdminScreen`, Room y repositorio en memoria |
+| Alta/edición de canchas y franjas, asignación de sedes y restricciones por inasistencia | Pendiente | RN12–RN14 y administración de catálogo aún no están cubiertos |
 | Interfaz con Jetpack Compose | Implementada | paquetes `ui` y `ui.theme` |
 | Contrato de backend HTTP | Definido, sin cliente concreto | `SportConnectApiService` |
 | Repositorio API | Definido | `ApiCourtRepository` y `ApiAuthRepository` |
-| Persistencia de cuentas, catálogo, reservas, talleres, partidas y asistencia | Implementada | Room/SQLite |
+| Persistencia de cuentas, catálogo, reservas, talleres, partidas, asistencia y bloqueos | Implementada | Room/SQLite |
 | Servicios externos de autenticación | Pendiente | no hay backend ni proveedor configurado |
 | Asignación de administradores a sedes y gestión de espacios/horarios | Pendientes | el administrador demo ve todas las sedes locales |
 | Restricciones automáticas por inasistencia | Pendientes | los cierres registran ausencias, pero aún no bloquean nuevas reservas o inscripciones |
@@ -166,7 +167,7 @@ El cliente HTTP no está implementado. `SportConnectApiService` es una interfaz 
 | UI | Jetpack Compose |
 | Diseño visual | Material 3 |
 | Persistencia local | Room 2.7.2 sobre SQLite |
-| Esquema local | Room versión 6, con migraciones desde versiones 1 a 5 |
+| Esquema local | Room versión 7, con migraciones desde versiones 1 a 6 |
 | Generación de código Room | KSP |
 | Compilación | Gradle Kotlin DSL 9.9.1 |
 | Android Gradle Plugin | 9.5.1 |
@@ -246,6 +247,10 @@ SportConnect/
 - capacidad;
 - condiciones;
 - franjas disponibles por día.
+- capacidad editable por la administración local;
+- intervalos fechados bloqueados, que se consideran al consultar disponibilidad.
+
+`SpaceBlock` registra cancha, fecha, inicio y fin, motivo y auditoría de creación/retiro. La creación se ejecuta en una transacción Room: rechaza solapamientos con bloqueos activos, cancela reservas y sesiones afectadas, invalida pases y cancela las partidas vinculadas. Retirar un bloqueo libera futuras solicitudes, pero no restaura actividades canceladas.
 
 ### 6.2. Franja horaria
 
@@ -297,7 +302,7 @@ Los resultados pueden ser `CREATED`, `INVALID_DATA` o `ACCOUNT_ALREADY_REGISTERE
 
 ### 6.6. Partida de Busco Equipo
 
-`CommunityGame` vincula una convocatoria a una reserva de cancha confirmada. Hereda de esa reserva el espacio y el horario, y almacena nivel, descripción, cantidad de amigos confirmados, plazas abiertas, aporte fijo y estado (`OPEN`, `CLOSED` o `CANCELLED`). Los participantes que se unen desde la app se almacenan aparte, con su estado de membresía. El organizador y los amigos confirmados cuentan junto con las plazas publicadas al validar que no se supere la capacidad de la cancha.
+`CommunityGame` vincula una convocatoria a una reserva de cancha confirmada. Hereda de esa reserva el espacio y el horario, y almacena nivel, descripción, cantidad de amigos confirmados, plazas abiertas, aporte fijo y estado (`OPEN`, `CLOSED` o `CANCELLED`). Los participantes que se unen desde la app se almacenan aparte, con su estado de membresía. El organizador y los amigos confirmados cuentan junto con las plazas publicadas al validar que no se supere la capacidad actual de la cancha. Si la administración reduce la capacidad, las plazas visibles se recalculan y la operación de unión vuelve a comprobar el límite dentro de la transacción.
 
 El importe de aporte es solo informativo: no se modifica después de publicar, no se cobran aportes y no se registran deudas.
 
@@ -528,7 +533,7 @@ La verificación local se ejecutó con el JDK completo incluido en Android Studi
 | `LocalPasswordHasherTest` | sal única y verificación de contraseña local |
 | `ExampleUnitTest` | prueba básica del módulo |
 
-`RoomSportConnectRepositoryTest` es una prueba instrumentada para verificar la siembra inicial, persistencia entre instancias, titular de reserva, roles demo, talleres, partidas, membresías, validación de QR y cancelación administrativa. Requiere ejecutarse en un emulador o dispositivo.
+`RoomSportConnectRepositoryTest` es una prueba instrumentada para verificar la siembra inicial, persistencia entre instancias, titular de reserva, roles demo, talleres, partidas, membresías, validación de QR, cancelación administrativa y bloqueos de espacio. Requiere ejecutarse en un emulador o dispositivo.
 
 Las reglas de reserva verifican especialmente:
 
@@ -550,6 +555,7 @@ Se recomienda incorporar pruebas para:
 - revisión, vencimiento y cancelación de reservas;
 - cierre y corrección de asistencia en Room;
 - migración Room 5→6 sobre una base existente;
+- migración Room 6→7 sobre una base existente;
 - migración Room 4→5 sobre una base existente;
 - autenticación y autorización;
 - pruebas de pantalla en API mínima y objetivo;
@@ -565,7 +571,7 @@ Se recomienda incorporar pruebas para:
 - la agenda, asistencia local, QR por imagen, cancelaciones administrativas e historial básico están implementados en el dispositivo;
 - el lector no usa cámara en vivo y el consumo de un pase no se sincroniza entre dispositivos;
 - no se aplican todavía las restricciones de siete días por inasistencias repetidas ni su recálculo tras correcciones;
-- no se pueden crear/editar sedes, espacios, franjas ni bloqueos desde la app;
+- no se pueden crear/editar sedes, canchas o franjas, ni asignar administradores a sedes desde la app; la capacidad y los bloqueos fechados sí se administran localmente;
 - no existe backend real;
 - la cuenta de demostración es local y no equivale a autenticación segura entre dispositivos;
 - no se envían correos de recuperación;
@@ -583,7 +589,7 @@ Estas limitaciones deben presentarse claramente en demostraciones públicas.
 
 La demo se completará primero sin backend:
 
-1. gestionar espacios, horarios y bloqueos, resolviendo actividades afectadas;
+1. gestionar el catálogo de canchas y franjas y asignar administradores a sedes;
 2. aplicar RN12–RN14 para restricciones por inasistencia y su recálculo;
 3. ampliar pruebas de migración Room 5→6, filtros y recorridos UI;
 4. considerar backend/API solo después de disponer de contrato y tiempo.

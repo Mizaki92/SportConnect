@@ -30,6 +30,45 @@ interface SportConnectDao {
     @Query("SELECT * FROM courts WHERE name = :courtName LIMIT 1")
     suspend fun getCourt(courtName: String): CourtEntity?
 
+    @Update
+    suspend fun updateCourt(court: CourtEntity)
+
+    @Query(
+        """
+        SELECT * FROM space_blocks
+        WHERE isActive = 1 AND courtName = :courtName
+        ORDER BY date, startMinutes
+        """
+    )
+    suspend fun getActiveSpaceBlocks(courtName: String): List<SpaceBlockEntity>
+
+    @Query("SELECT * FROM space_blocks ORDER BY date, startMinutes")
+    suspend fun getSpaceBlocks(): List<SpaceBlockEntity>
+
+    @Query("SELECT * FROM space_blocks WHERE id = :blockId LIMIT 1")
+    suspend fun getSpaceBlock(blockId: Long): SpaceBlockEntity?
+
+    @Query(
+        """
+        SELECT * FROM space_blocks
+        WHERE isActive = 1 AND courtName = :courtName AND date = :date
+          AND startMinutes < :endMinutes AND :startMinutes < endMinutes
+        LIMIT 1
+        """
+    )
+    suspend fun getOverlappingSpaceBlock(
+        courtName: String,
+        date: String,
+        startMinutes: Int,
+        endMinutes: Int
+    ): SpaceBlockEntity?
+
+    @Insert
+    suspend fun insertSpaceBlock(block: SpaceBlockEntity): Long
+
+    @Update
+    suspend fun updateSpaceBlock(block: SpaceBlockEntity)
+
     @Query("SELECT * FROM reservations ORDER BY date, startMinutes")
     suspend fun getReservations(): List<ReservationEntity>
 
@@ -99,6 +138,9 @@ interface SportConnectDao {
 
     @Query("SELECT * FROM community_games WHERE id = :gameId LIMIT 1")
     suspend fun getCommunityGame(gameId: Long): CommunityGameEntity?
+
+    @Query("SELECT * FROM community_games")
+    suspend fun getCommunityGames(): List<CommunityGameEntity>
 
     @Transaction
     @Query(

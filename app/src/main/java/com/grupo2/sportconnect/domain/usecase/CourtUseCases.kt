@@ -67,7 +67,13 @@ class IsReservationAvailableUseCase {
                 reservation.startMinutes < request.slot.endMinutes &&
                 request.slot.startMinutes < reservation.endMinutes
         }
-        return stillAvailable && !hasOverlappingReservation
+        val hasOverlappingBlock = request.court.blockedIntervals.any { block ->
+            block.isActive &&
+                block.date == request.date &&
+                block.startMinutes < request.slot.endMinutes &&
+                request.slot.startMinutes < block.endMinutes
+        }
+        return stillAvailable && !hasOverlappingReservation && !hasOverlappingBlock
     }
 }
 
