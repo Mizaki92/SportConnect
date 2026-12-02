@@ -8,7 +8,11 @@ import com.grupo2.sportconnect.domain.model.ReservationRequest
 import com.grupo2.sportconnect.domain.model.ReservationStatus
 import com.grupo2.sportconnect.domain.model.RecoveryIdentifierType
 import com.grupo2.sportconnect.domain.model.SlotAvailability
+import com.grupo2.sportconnect.domain.model.SportLevel
+import com.grupo2.sportconnect.domain.model.SportProfile
 import com.grupo2.sportconnect.domain.model.TimeSlot
+import com.grupo2.sportconnect.domain.model.UserProfile
+import com.grupo2.sportconnect.domain.model.UserRole
 import com.grupo2.sportconnect.domain.repository.AuthRepository
 import com.grupo2.sportconnect.domain.repository.CourtRepository
 import com.grupo2.sportconnect.domain.usecase.IsReservationAvailableUseCase
@@ -22,8 +26,29 @@ class InMemorySportConnectRepository(
     private val reservations = mutableListOf<Reservation>()
     private val accounts = mutableMapOf(
         DEMO_EMAIL to StoredAccount(
-            document = DEMO_DOCUMENT,
-            password = DEMO_PASSWORD
+            password = DEMO_PASSWORD,
+            profile = UserProfile(
+                email = DEMO_EMAIL,
+                firstName = "Deportista",
+                lastName = "Demo",
+                document = DEMO_DOCUMENT,
+                phone = "900000001",
+                district = "San Borja",
+                role = UserRole.ATHLETE,
+                sports = listOf(SportProfile("Fútbol 7", SportLevel.INTERMEDIATE))
+            )
+        ),
+        DEMO_ADMIN_EMAIL to StoredAccount(
+            password = DEMO_ADMIN_PASSWORD,
+            profile = UserProfile(
+                email = DEMO_ADMIN_EMAIL,
+                firstName = "Administrador",
+                lastName = "Demo",
+                document = DEMO_ADMIN_DOCUMENT,
+                phone = "900000002",
+                district = "Lima",
+                role = UserRole.VENUE_ADMIN
+            )
         )
     )
     private val recoveryRequests = mutableListOf<PasswordRecoveryRequest>()
@@ -53,20 +78,49 @@ class InMemorySportConnectRepository(
             true
         }
 
-    override suspend fun authenticate(email: String, password: String): Boolean =
+    override suspend fun authenticate(email: String, password: String): UserProfile? =
         synchronized(lock) {
-            accounts[email.trim().lowercase()]?.password == password
+            accounts[email.trim().lowercase()]
+                ?.takeIf { it.password == password }
+                ?.profile
         }
 
     override suspend fun registerAthlete(registration: AthleteRegistration): Boolean =
         synchronized(lock) {
             val normalizedEmail = registration.email.trim().lowercase()
-            if (accounts.containsKey(normalizedEmail)) {
+            if (accounts.containsKey(normalizedEmail) ||
+                accounts.values.any { it.profile.document == registration.document }
+            ) {
                 return@synchronized false
             }
             accounts[normalizedEmail] = StoredAccount(
-                document = registration.document,
-                password = registration.password
+                password = registration.password,
+                profile = UserProfile(
+                    email = normalizedEmail,
+                    firstName = registration.firstName,
+                    lastName = registration.lastName,
+                    document = registration.document,
+                    phone = registration.phone,
+                    district = registration.district,
+                    role = UserRole.ATHLETE
+                )
+            )
+            true
+        }
+
+    override suspend fun getProfile(email: String): UserProfile? =
+        synchronized(lock) { accounts[email.trim().lowercase()]?.profile }
+
+    override suspend fun updateProfile(profile: UserProfile): Boolean =
+        synchronized(lock) {
+            val email = profile.email.trim().lowercase()
+            val existing = accounts[email] ?: return@synchronized false
+            accounts[email] = existing.copy(
+                profile = profile.copy(
+                    email = existing.profile.email,
+                    document = existing.profile.document,
+                    role = existing.profile.role
+                )
             )
             true
         }
@@ -77,15 +131,15 @@ class InMemorySportConnectRepository(
                 RecoveryIdentifierType.EMAIL ->
                     accounts.containsKey(request.identifier.lowercase())
                 RecoveryIdentifierType.DOCUMENT ->
-                    accounts.values.any { it.document == request.identifier }
+                    accounts.values.any { it.profile.document == request.identifier }
             }
             if (accountExists) recoveryRequests += request
         }
     }
 
     private data class StoredAccount(
-        val document: String,
-        val password: String
+        val password: String,
+        val profile: UserProfile
     )
 
     internal fun demoCourts(): List<Court> = listOf(
@@ -185,5 +239,8 @@ class InMemorySportConnectRepository(
         const val DEMO_EMAIL = "akira@gmail.com"
         const val DEMO_DOCUMENT = "73150464"
         const val DEMO_PASSWORD = "Sport123"
+        const val DEMO_ADMIN_EMAIL = "admin@sportconnect.local"
+        const val DEMO_ADMIN_DOCUMENT = "00000001"
+        const val DEMO_ADMIN_PASSWORD = "Admin123"
     }
 }

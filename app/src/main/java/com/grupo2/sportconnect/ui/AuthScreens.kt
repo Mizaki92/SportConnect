@@ -52,6 +52,7 @@ import com.grupo2.sportconnect.ui.theme.SportBackground
 import com.grupo2.sportconnect.ui.theme.SportGreen
 import com.grupo2.sportconnect.ui.theme.SportInk
 import com.grupo2.sportconnect.domain.model.AthleteRegistration
+import com.grupo2.sportconnect.domain.model.LoginOutcome
 import com.grupo2.sportconnect.domain.model.LoginResult
 import com.grupo2.sportconnect.domain.model.PasswordRecoveryRequest
 import com.grupo2.sportconnect.domain.model.RecoveryIdentifierType
@@ -63,8 +64,8 @@ import kotlinx.coroutines.launch
 @Composable
 fun LoginScreen(
     demoCredentialsHint: String?,
-    onLogin: suspend (String, String) -> LoginResult,
-    onLoginSuccess: () -> Unit,
+    onLogin: suspend (String, String) -> LoginOutcome,
+    onLoginSuccess: (com.grupo2.sportconnect.domain.model.UserProfile) -> Unit,
     onRegister: () -> Unit,
     onRecoverPassword: () -> Unit,
     onExploreAsGuest: () -> Unit
@@ -94,7 +95,7 @@ fun LoginScreen(
             AuthNotice(
                 text = it,
                 isError = false,
-                title = "Cuenta de prueba (solo memoria)"
+                title = "Cuentas de demostración locales"
             )
         }
 
@@ -127,11 +128,12 @@ fun LoginScreen(
                 scope.launch {
                     isLoading = true
                     try {
-                        message = when (onLogin(email, password)) {
-                            LoginResult.AUTHENTICATED -> {
-                                onLoginSuccess()
+                        val outcome = onLogin(email, password)
+                        message = when (outcome.result) {
+                            LoginResult.AUTHENTICATED -> outcome.profile?.let { profile ->
+                                onLoginSuccess(profile)
                                 null
-                            }
+                            } ?: "No se pudo cargar el perfil local."
                             LoginResult.INVALID_INPUT -> "Ingresa un correo válido y tu contraseña."
                             LoginResult.INVALID_CREDENTIALS -> "Correo o contraseña incorrectos."
                         }
@@ -319,15 +321,15 @@ fun RegisterScreen(
                         )) {
                             RegistrationResult.CREATED -> {
                                 isError = false
-                                message = "Cuenta de demostración creada en memoria. Ya puedes iniciar sesión."
+                                message = "Cuenta creada localmente. Ya puedes iniciar sesión."
                             }
                             RegistrationResult.INVALID_DATA -> {
                                 isError = true
                                 message = "Revisa los campos obligatorios, el formato del correo, los requisitos de contraseña y la aceptación de términos."
                             }
-                            RegistrationResult.EMAIL_ALREADY_REGISTERED -> {
+                            RegistrationResult.ACCOUNT_ALREADY_REGISTERED -> {
                                 isError = true
-                                message = "Ese correo ya tiene una cuenta registrada."
+                                message = "Ese correo o documento ya tiene una cuenta registrada."
                             }
                         }
                     } catch (exception: RepositoryException) {
@@ -390,7 +392,7 @@ fun RecoveryScreen(
         BrandHeader(
             title = "¿Olvidaste tu contraseña?",
             subtitle = "",
-            description = "Ingresa el correo electrónico asociado a tu cuenta de deportista o tu número de DNI para recibir un enlace seguro y código de restablecimiento."
+            description = "Ingresa el correo electrónico o documento de tu cuenta. En esta demo local no se envía un enlace ni un código de restablecimiento."
         )
 
         Row(
@@ -457,14 +459,14 @@ fun RecoveryScreen(
             }
         )
         Text(
-            text = "ⓘ  Enviaremos un código de verificación de 6 dígitos con validez de 15 minutos.",
+            text = "ⓘ  La solicitud se procesa localmente; no se enviará correo ni código.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         AuthNotice(
-            text = "Si no recibes el correo, revisa tu carpeta de correo no deseado (spam) o acércate a la mesa de ayuda de tu sede municipal.",
+            text = "Usa el formulario solo para demostrar la validación del identificador en el dispositivo.",
             isError = false,
-            title = "Aviso de Seguridad Municipal"
+            title = "Recuperación simulada"
         )
 
         message?.let { AuthNotice(text = it, isError = !requestReady) }

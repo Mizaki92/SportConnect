@@ -12,6 +12,8 @@ SportConnect es una aplicación Android académica que permite:
 - explorar canchas deportivas;
 - consultar disponibilidad por deporte y día;
 - iniciar sesión o crear una cuenta de deportista;
+- editar datos personales y preferencias deportivas;
+- distinguir las cuentas demo de deportista y administrador;
 - solicitar una reserva de cancha;
 - recuperar una cuenta mediante correo o documento;
 - diferenciar reservas gratuitas, pendientes de comprobante y confirmadas.
@@ -27,13 +29,15 @@ El alcance implementado en el repositorio es un prototipo local. La app usa Room
 | Validación de disponibilidad | Implementado | `IsReservationAvailableUseCase` |
 | Solicitud de reserva | Implementada y persistida localmente | `RequestReservationUseCase` |
 | Inicio de sesión y registro | Implementados localmente; contraseña con hash y sal | `RoomSportConnectRepository` |
+| Perfil y preferencias deportivas | Implementados localmente | `ProfileScreen`, `UserProfile` |
+| Roles de demo | Deportista y administrador precargados; registro público solo crea deportistas | `UserRole`, `RoomSportConnectRepository` |
 | Recuperación simulada | Solicitud local; no envía correo | `RequestPasswordRecoveryUseCase` |
 | Interfaz con Jetpack Compose | Implementada | paquetes `ui` y `ui.theme` |
 | Contrato de backend HTTP | Definido, sin cliente concreto | `SportConnectApiService` |
 | Repositorio API | Definido | `ApiCourtRepository` y `ApiAuthRepository` |
 | Persistencia de cuenta, catálogo y reservas | Implementada | Room/SQLite |
 | Servicios externos de autenticación | Pendiente | no hay backend ni proveedor configurado |
-| QR, talleres, partidas y administración | Fuera del prototipo actual | están previstos en la especificación funcional |
+| QR, talleres, partidas y flujos administrativos | Pendientes | están previstos en la especificación funcional |
 
 ## 3. Arquitectura
 
@@ -66,6 +70,7 @@ Las pantallas son funciones composables:
 - `RecoveryScreen`: selección de recuperación por correo o DNI.
 - `ExploreScreen`: consulta y filtrado del catálogo.
 - `CourtDetailScreen`: detalle, selección de día/franja y solicitud.
+- `ProfileScreen`: edición de nombre, teléfono, distrito, deportes y nivel por deporte.
 
 La navegación es local y condicional; no utiliza Navigation Component ni un grafo de rutas.
 
@@ -92,9 +97,10 @@ Existen dos implementaciones de acceso a datos:
 
 1. `RoomSportConnectRepository` (seleccionado por la app)
 
-   - persiste el catálogo de demostración, las reservas y las cuentas en Room;
-   - inicializa canchas y cuenta de demostración la primera vez que se consulta;
+   - persiste catálogo, franjas, reservas, cuentas y preferencias deportivas en Room;
+   - inicializa canchas y cuentas de demostración de deportista y administrador;
    - vuelve a comprobar la disponibilidad y crea la reserva dentro de una transacción;
+   - conserva rol, correo y documento al guardar el perfil;
    - guarda contraseñas con hash PBKDF2 y sal aleatoria.
 
 2. `InMemorySportConnectRepository`
@@ -118,6 +124,7 @@ El cliente HTTP no está implementado. `SportConnectApiService` es una interfaz 
 `SportConnectContainer` crea el conjunto de repositorios y casos de uso.
 
 - `createDemo(context)` selecciona Room y siembra datos de demostración.
+- `createDemo(context)` expone credenciales locales para ambas cuentas demo en la pantalla de login.
 - `createWithApi(apiService)` selecciona repositorios API.
 - `InMemorySportConnectRepository` permanece disponible para pruebas unitarias.
 - el contenedor expone operaciones con tipos de dominio y no expone directamente modelos de red.
@@ -132,6 +139,7 @@ El cliente HTTP no está implementado. `SportConnectApiService` es una interfaz 
 | UI | Jetpack Compose |
 | Diseño visual | Material 3 |
 | Persistencia local | Room 2.7.2 sobre SQLite |
+| Esquema local | Room versión 2, con migración desde versión 1 |
 | Generación de código Room | KSP |
 | Compilación | Gradle Kotlin DSL 9.9.1 |
 | Android Gradle Plugin | 9.5.1 |
@@ -241,14 +249,16 @@ La validación exige:
 
 - nombres y apellidos no vacíos;
 - documento numérico de al menos ocho dígitos;
-- teléfono no vacío;
+- teléfono con al menos siete dígitos;
 - correo válido;
 - distrito no vacío;
 - contraseña de al menos ocho caracteres con al menos un número;
 - confirmación idéntica;
 - términos aceptados.
 
-Los resultados pueden ser `CREATED`, `INVALID_DATA` o `EMAIL_ALREADY_REGISTERED`.
+Los resultados pueden ser `CREATED`, `INVALID_DATA` o `ACCOUNT_ALREADY_REGISTERED` (correo o documento duplicado).
+
+`UserProfile` agrega rol y preferencias deportivas (`SportProfile` y `SportLevel`). La pantalla permite editar nombre, apellido, teléfono, distrito y deportes/nivel; correo, documento y rol son de solo lectura. El registro público siempre crea un deportista. El administrador existe únicamente como cuenta de demostración precargada.
 
 ## 7. Flujos técnicos
 
@@ -272,11 +282,19 @@ Los resultados pueden ser `CREATED`, `INVALID_DATA` o `EMAIL_ALREADY_REGISTERED`
 
 1. la pantalla recoge los datos o credenciales.
 2. el caso de uso valida formato y reglas básicas.
-3. el repositorio normaliza el correo y consulta o actualiza la tabla local; las contraseñas no se guardan en texto plano en Room.
-4. el caso de uso devuelve un resultado enum.
-5. la pantalla presenta el mensaje correspondiente.
+3. el repositorio normaliza el correo y verifica el hash PBKDF2 almacenado en Room.
+4. el caso de uso devuelve resultado y perfil autenticado; el rol no se acepta desde un campo del formulario.
+5. la sesión vive en memoria durante la ejecución de la app y permite abrir el perfil o cerrar sesión.
 
-### 7.4. Solicitud de reserva
+### 7.4. Perfil
+
+1. el perfil se carga por correo autenticado desde Room;
+2. el usuario puede editar datos básicos y una lista de deportes con nivel;
+3. el caso de uso valida campos, teléfono y deportes duplicados;
+4. el repositorio actualiza los campos editables y reemplaza las preferencias en una transacción;
+5. el repositorio conserva el rol, el correo y el documento existentes, aunque el objeto recibido contenga valores distintos.
+
+### 7.5. Solicitud de reserva
 
 1. `CourtDetailScreen` permite seleccionar fecha y franja.
 2. `IsReservationAvailableUseCase` verifica que:
@@ -289,7 +307,7 @@ Los resultados pueden ser `CREATED`, `INVALID_DATA` o `EMAIL_ALREADY_REGISTERED`
 
 La comprobación local no reemplaza una validación concurrente del servidor en una implementación real.
 
-### 7.5. Recuperación
+### 7.6. Recuperación
 
 El prototipo acepta correo o documento y registra localmente la solicitud si la cuenta existe. No envía correo, no genera enlaces reales ni permite establecer una nueva contraseña.
 
@@ -311,8 +329,10 @@ El prototipo acepta correo o documento y registra localmente la solicitud si la 
 suspend fun getCourts(): List<Court>
 suspend fun getReservations(): List<Reservation>
 suspend fun requestReservation(request: ReservationRequest): Boolean
-suspend fun authenticate(email: String, password: String): Boolean
+suspend fun authenticate(email: String, password: String): UserProfile?
 suspend fun registerAthlete(registration: AthleteRegistration): Boolean
+suspend fun getProfile(email: String): UserProfile?
+suspend fun updateProfile(profile: UserProfile): Boolean
 suspend fun requestPasswordRecovery(request: PasswordRecoveryRequest)
 ```
 
@@ -336,6 +356,7 @@ La implementación actual usa datos ficticios. Aun así, se deben considerar las
 - no usar contraseñas de demostración fuera del entorno local;
 - no guardar credenciales en código para una versión productiva;
 - Room guarda contraseñas con PBKDF2-HMAC-SHA256 y sal aleatoria; esta protección local no reemplaza autenticación ni almacenamiento del lado servidor;
+- la cuenta administrativa es una credencial de demo visible en el login; su rol no es una frontera de seguridad y deberá validarse en un servidor en un producto real;
 - nunca incluir secretos de PostgreSQL o credenciales de API en el APK;
 - usar HTTPS en integraciones reales;
 - almacenar tokens en almacenamiento seguro;
@@ -389,13 +410,13 @@ La verificación local se ejecutó con el JDK completo incluido en Android Studi
 
 | Clase | Cobertura |
 |---|---|
-| `AuthUseCasesTest` | inicio de sesión, registro duplicado y recuperación |
+| `AuthUseCasesTest` | inicio de sesión por rol, registro duplicado, perfil y recuperación |
 | `ReservationRulesTest` | disponibilidad, solapes, duplicados y persistencia local |
 | `ExploreScreenTest` | búsqueda, filtros por deporte y filtros por día |
 | `LocalPasswordHasherTest` | sal única y verificación de contraseña local |
 | `ExampleUnitTest` | prueba básica del módulo |
 
-`RoomSportConnectRepositoryTest` es una prueba instrumentada para verificar la siembra inicial, la persistencia entre instancias del repositorio y el acceso de la cuenta demo. Requiere ejecutarse en un emulador o dispositivo.
+`RoomSportConnectRepositoryTest` es una prueba instrumentada para verificar la siembra inicial, la persistencia entre instancias del repositorio, roles demo y la actualización de preferencias sin escalamiento de rol. Requiere ejecutarse en un emulador o dispositivo.
 
 Las reglas de reserva verifican especialmente:
 
@@ -422,7 +443,8 @@ Se recomienda incorporar pruebas para:
 ## 13. Limitaciones conocidas
 
 - las canchas, franjas, cuentas y reservas actuales permanecen en Room; desinstalar o borrar datos de la app elimina esa información;
-- Room todavía no modela perfiles completos, talleres, comprobantes, pases, partidas, administración, asistencia ni restricciones;
+- perfiles, deportes y niveles ya se guardan localmente, pero no hay recuperación real de contraseña ni sesión persistente;
+- no hay panel/operaciones administrativas, talleres, comprobantes, pases, partidas, asistencia ni restricciones;
 - no existe backend real;
 - la cuenta de demostración es local y no equivale a autenticación segura entre dispositivos;
 - no se envían correos de recuperación;
@@ -439,17 +461,13 @@ Estas limitaciones deben presentarse claramente en demostraciones públicas.
 
 ## 14. Evolución recomendada
 
-La siguiente evolución técnica debería realizarse en este orden:
+La demo se completará primero sin backend:
 
-1. implementar el backend y PostgreSQL;
-2. añadir DTO y cliente HTTP;
-3. sustituir el repositorio en memoria por el repositorio API;
-4. incorporar almacenamiento persistente seguro;
-5. añadir autenticación con token;
-6. implementar estados de reserva y comprobantes;
-7. añadir talleres y sesiones;
-8. implementar partidas comunitarias;
-9. incorporar validación QR y modo sin conexión;
-10. añadir panel administrativo y pruebas de autorización.
+1. reservas e inscripciones locales con plazos y estados;
+2. talleres, comprobantes simulados y pases locales;
+3. publicación y participación en Busco Equipo;
+4. panel de administrador, asistencia, cancelaciones e historial;
+5. pruebas de flujos y migraciones Room;
+6. considerar backend/API solo después de disponer de contrato y tiempo.
 
 Se recomienda usar ViewModels o un equivalente de estado Compose cuando se incorporen operaciones mayores. Un ViewModel permitiría conservar mejor el estado fuera de las propias funciones composables y facilitaría pruebas.

@@ -10,6 +10,7 @@ import com.grupo2.sportconnect.data.repository.RoomSportConnectRepository
 import com.grupo2.sportconnect.domain.repository.AuthRepository
 import com.grupo2.sportconnect.domain.repository.CourtRepository
 import com.grupo2.sportconnect.domain.usecase.GetCourtsUseCase
+import com.grupo2.sportconnect.domain.usecase.GetProfileUseCase
 import com.grupo2.sportconnect.domain.usecase.GetReservationsUseCase
 import com.grupo2.sportconnect.domain.usecase.IsReservationAvailableUseCase
 import com.grupo2.sportconnect.domain.usecase.LoginUseCase
@@ -17,6 +18,7 @@ import com.grupo2.sportconnect.domain.usecase.RegisterAthleteUseCase
 import com.grupo2.sportconnect.domain.usecase.RequestPasswordRecoveryUseCase
 import com.grupo2.sportconnect.domain.usecase.RequestReservationUseCase
 import com.grupo2.sportconnect.domain.usecase.SearchCourtsUseCase
+import com.grupo2.sportconnect.domain.usecase.UpdateProfileUseCase
 
 class SportConnectContainer private constructor(
     val demoCredentialsHint: String?,
@@ -26,6 +28,8 @@ class SportConnectContainer private constructor(
     val isReservationAvailable: IsReservationAvailableUseCase,
     val requestReservation: RequestReservationUseCase,
     val login: LoginUseCase,
+    val getProfile: GetProfileUseCase,
+    val updateProfile: UpdateProfileUseCase,
     val registerAthlete: RegisterAthleteUseCase,
     val requestPasswordRecovery: RequestPasswordRecoveryUseCase
 ) {
@@ -37,8 +41,10 @@ class SportConnectContainer private constructor(
             return create(
                 courtRepository = repository,
                 authRepository = repository,
-                demoCredentialsHint = "${InMemorySportConnectRepository.DEMO_EMAIL} · " +
-                    InMemorySportConnectRepository.DEMO_PASSWORD
+                demoCredentialsHint = "Deportista: ${InMemorySportConnectRepository.DEMO_EMAIL} · " +
+                    "${InMemorySportConnectRepository.DEMO_PASSWORD}\n" +
+                    "Administrador: ${InMemorySportConnectRepository.DEMO_ADMIN_EMAIL} · " +
+                    InMemorySportConnectRepository.DEMO_ADMIN_PASSWORD
             )
         }
 
@@ -62,6 +68,8 @@ class SportConnectContainer private constructor(
                 isReservationAvailable = IsReservationAvailableUseCase(),
                 requestReservation = RequestReservationUseCase(courtRepository),
                 login = LoginUseCase(authRepository),
+                getProfile = GetProfileUseCase(authRepository),
+                updateProfile = UpdateProfileUseCase(authRepository),
                 registerAthlete = RegisterAthleteUseCase(authRepository),
                 requestPasswordRecovery = RequestPasswordRecoveryUseCase(authRepository)
             )

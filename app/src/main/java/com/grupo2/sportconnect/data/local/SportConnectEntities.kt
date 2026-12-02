@@ -3,6 +3,7 @@ package com.grupo2.sportconnect.data.local
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
+import androidx.room.ColumnInfo
 import androidx.room.PrimaryKey
 
 @Entity(tableName = "courts")
@@ -58,7 +59,31 @@ data class AccountEntity(
     @PrimaryKey val email: String,
     val document: String,
     val passwordHash: String,
-    val passwordSalt: String
+    val passwordSalt: String,
+    @ColumnInfo(defaultValue = "''") val firstName: String,
+    @ColumnInfo(defaultValue = "''") val lastName: String,
+    @ColumnInfo(defaultValue = "''") val phone: String,
+    @ColumnInfo(defaultValue = "''") val district: String,
+    @ColumnInfo(defaultValue = "'ATHLETE'") val role: String
+)
+
+@Entity(
+    tableName = "account_sports",
+    primaryKeys = ["email", "sport"],
+    foreignKeys = [
+        ForeignKey(
+            entity = AccountEntity::class,
+            parentColumns = ["email"],
+            childColumns = ["email"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index("email")]
+)
+data class AccountSportEntity(
+    val email: String,
+    val sport: String,
+    val level: String
 )
 
 @Entity(tableName = "recovery_requests")

@@ -5,6 +5,7 @@ import com.grupo2.sportconnect.domain.model.Court
 import com.grupo2.sportconnect.domain.model.PasswordRecoveryRequest
 import com.grupo2.sportconnect.domain.model.Reservation
 import com.grupo2.sportconnect.domain.model.ReservationRequest
+import com.grupo2.sportconnect.domain.model.UserProfile
 import com.grupo2.sportconnect.domain.repository.RepositoryException
 
 /**
@@ -16,7 +17,9 @@ interface SportConnectApiService {
     suspend fun getCourts(): List<Court>
     suspend fun getReservations(): List<Reservation>
     suspend fun requestReservation(request: ReservationRequest): Boolean
-    suspend fun authenticate(email: String, password: String): Boolean
+    suspend fun authenticate(email: String, password: String): UserProfile?
     suspend fun registerAthlete(registration: AthleteRegistration): Boolean
+    suspend fun getProfile(email: String): UserProfile?
+    suspend fun updateProfile(profile: UserProfile): Boolean
     suspend fun requestPasswordRecovery(request: PasswordRecoveryRequest)
 }

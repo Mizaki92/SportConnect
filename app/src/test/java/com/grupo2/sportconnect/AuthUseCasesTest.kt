@@ -7,9 +7,14 @@ import com.grupo2.sportconnect.domain.model.PasswordRecoveryRequest
 import com.grupo2.sportconnect.domain.model.RecoveryIdentifierType
 import com.grupo2.sportconnect.domain.model.RecoveryResult
 import com.grupo2.sportconnect.domain.model.RegistrationResult
+import com.grupo2.sportconnect.domain.model.SportLevel
+import com.grupo2.sportconnect.domain.model.SportProfile
+import com.grupo2.sportconnect.domain.model.UserRole
 import com.grupo2.sportconnect.domain.usecase.LoginUseCase
+import com.grupo2.sportconnect.domain.usecase.GetProfileUseCase
 import com.grupo2.sportconnect.domain.usecase.RegisterAthleteUseCase
 import com.grupo2.sportconnect.domain.usecase.RequestPasswordRecoveryUseCase
+import com.grupo2.sportconnect.domain.usecase.UpdateProfileUseCase
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -19,16 +24,28 @@ class AuthUseCasesTest {
     private val login = LoginUseCase(repository)
     private val register = RegisterAthleteUseCase(repository)
     private val recovery = RequestPasswordRecoveryUseCase(repository)
+    private val getProfile = GetProfileUseCase(repository)
+    private val updateProfile = UpdateProfileUseCase(repository)
 
     @Test
     fun demoAccountCanSignInAndRejectsIncorrectPassword() = runBlocking {
         assertEquals(
             LoginResult.AUTHENTICATED,
-            login(InMemorySportConnectRepository.DEMO_EMAIL, InMemorySportConnectRepository.DEMO_PASSWORD)
+            login(
+                InMemorySportConnectRepository.DEMO_EMAIL,
+                InMemorySportConnectRepository.DEMO_PASSWORD
+            ).result
+        )
+        assertEquals(
+            UserRole.VENUE_ADMIN,
+            login(
+                InMemorySportConnectRepository.DEMO_ADMIN_EMAIL,
+                InMemorySportConnectRepository.DEMO_ADMIN_PASSWORD
+            ).profile?.role
         )
         assertEquals(
             LoginResult.INVALID_CREDENTIALS,
-            login(InMemorySportConnectRepository.DEMO_EMAIL, "wrong-password")
+            login(InMemorySportConnectRepository.DEMO_EMAIL, "wrong-password").result
         )
     }
 
@@ -37,8 +54,33 @@ class AuthUseCasesTest {
         val registration = validRegistration()
 
         assertEquals(RegistrationResult.CREATED, register(registration))
-        assertEquals(RegistrationResult.EMAIL_ALREADY_REGISTERED, register(registration))
-        assertEquals(LoginResult.AUTHENTICATED, login(registration.email, registration.password))
+        assertEquals(RegistrationResult.ACCOUNT_ALREADY_REGISTERED, register(registration))
+        val outcome = login(registration.email, registration.password)
+        assertEquals(LoginResult.AUTHENTICATED, outcome.result)
+        assertEquals(UserRole.ATHLETE, outcome.profile?.role)
+    }
+
+    @Test
+    fun profileEditsPersistSportsButCannotEscalateTheAccountRole() = runBlocking {
+        val registration = validRegistration()
+        register(registration)
+        val original = getProfile(registration.email)!!
+        val update = original.copy(
+            firstName = "Ana María",
+            district = "Miraflores",
+            role = UserRole.VENUE_ADMIN,
+            sports = listOf(SportProfile("Tenis", SportLevel.ADVANCED))
+        )
+
+        assertEquals(
+            com.grupo2.sportconnect.domain.model.ProfileUpdateResult.UPDATED,
+            updateProfile(update)
+        )
+        val saved = getProfile(registration.email)!!
+        assertEquals("Ana María", saved.firstName)
+        assertEquals("Miraflores", saved.district)
+        assertEquals(listOf(SportProfile("Tenis", SportLevel.ADVANCED)), saved.sports)
+        assertEquals(UserRole.ATHLETE, saved.role)
     }
 
     @Test

@@ -7,6 +7,7 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Relation
 import androidx.room.Transaction
+import androidx.room.Update
 
 @Dao
 interface SportConnectDao {
@@ -32,11 +33,24 @@ interface SportConnectDao {
     @Query("SELECT * FROM accounts WHERE email = :email LIMIT 1")
     suspend fun getAccountByEmail(email: String): AccountEntity?
 
+    @Transaction
+    @Query("SELECT * FROM accounts WHERE email = :email LIMIT 1")
+    suspend fun getAccountWithSports(email: String): AccountWithSports?
+
     @Query("SELECT * FROM accounts WHERE document = :document LIMIT 1")
     suspend fun getAccountByDocument(document: String): AccountEntity?
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertAccount(account: AccountEntity): Long
+
+    @Update
+    suspend fun updateAccount(account: AccountEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAccountSports(sports: List<AccountSportEntity>)
+
+    @Query("DELETE FROM account_sports WHERE email = :email")
+    suspend fun deleteAccountSports(email: String)
 
     @Insert
     suspend fun insertRecoveryRequest(request: RecoveryRequestEntity)
@@ -46,4 +60,10 @@ data class CourtWithSlots(
     @Embedded val court: CourtEntity,
     @Relation(parentColumn = "name", entityColumn = "courtName")
     val slots: List<CourtSlotEntity>
+)
+
+data class AccountWithSports(
+    @Embedded val account: AccountEntity,
+    @Relation(parentColumn = "email", entityColumn = "email")
+    val sports: List<AccountSportEntity>
 )

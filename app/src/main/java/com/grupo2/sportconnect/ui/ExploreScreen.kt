@@ -56,6 +56,7 @@ import com.grupo2.sportconnect.domain.model.Reservation
 import com.grupo2.sportconnect.domain.model.ReservationRequest
 import com.grupo2.sportconnect.domain.model.SlotAvailability
 import com.grupo2.sportconnect.domain.model.TimeSlot
+import com.grupo2.sportconnect.domain.model.UserProfile
 import com.grupo2.sportconnect.domain.usecase.GetCourtsUseCase
 import com.grupo2.sportconnect.domain.usecase.GetReservationsUseCase
 import com.grupo2.sportconnect.domain.usecase.IsReservationAvailableUseCase
@@ -70,7 +71,9 @@ fun ExploreScreen(
     getReservations: GetReservationsUseCase,
     searchCourts: SearchCourtsUseCase,
     isReservationAvailable: IsReservationAvailableUseCase,
-    requestReservation: RequestReservationUseCase
+    requestReservation: RequestReservationUseCase,
+    currentUser: UserProfile? = null,
+    onProfileClick: () -> Unit = onLoginClick
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     var selectedSport by rememberSaveable { mutableStateOf("Todos") }
@@ -136,7 +139,7 @@ fun ExploreScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 item {
-                    Header()
+                    Header(profile = currentUser, onProfileClick = onProfileClick)
                 }
                 item {
                     SearchField(
@@ -158,7 +161,7 @@ fun ExploreScreen(
                         )
                     }
                 }
-                item {
+                if (currentUser == null) item {
                     VisitorMessage(onLoginClick = onLoginClick)
                 }
                 loadError?.let { error ->
@@ -218,7 +221,7 @@ fun ExploreScreen(
 }
 
 @Composable
-private fun Header() {
+private fun Header(profile: UserProfile?, onProfileClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -243,21 +246,16 @@ private fun Header() {
                 color = MaterialTheme.colorScheme.onBackground
             )
             Text(
-                "Distrito: San Isidro / Miraflores",
+                profile?.let { "${it.firstName} · ${it.role.label}" }
+                    ?: "Explora canchas y talleres",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
-        Surface(
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.secondaryContainer
+        OutlinedButton(
+            onClick = onProfileClick
         ) {
-            Text(
-                text = "●",
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                color = MaterialTheme.colorScheme.primary,
-                fontSize = 12.sp
-            )
+            Text(if (profile == null) "Ingresar" else "Perfil")
         }
     }
 }

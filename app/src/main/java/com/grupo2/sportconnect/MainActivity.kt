@@ -13,6 +13,9 @@ import com.grupo2.sportconnect.ui.LoginScreen
 import com.grupo2.sportconnect.ui.RecoveryScreen
 import com.grupo2.sportconnect.ui.RegisterScreen
 import com.grupo2.sportconnect.ui.ExploreScreen
+import com.grupo2.sportconnect.ui.ProfileScreen
+import com.grupo2.sportconnect.domain.model.ProfileUpdateResult
+import com.grupo2.sportconnect.domain.model.UserProfile
 import com.grupo2.sportconnect.ui.theme.SportConnectTheme
 
 class MainActivity : ComponentActivity() {
@@ -24,12 +27,16 @@ class MainActivity : ComponentActivity() {
                 val container = remember {
                     SportConnectContainer.createDemo(applicationContext)
                 }
-                var destination by rememberSaveable { mutableStateOf("explore") }
+                var destination by remember { mutableStateOf("explore") }
+                var currentUser by remember { mutableStateOf<UserProfile?>(null) }
                 when (destination) {
                     "login" -> LoginScreen(
                         demoCredentialsHint = container.demoCredentialsHint,
                         onLogin = { email, password -> container.login(email, password) },
-                        onLoginSuccess = { destination = "explore" },
+                        onLoginSuccess = {
+                            currentUser = it
+                            destination = "explore"
+                        },
                         onRegister = { destination = "register" },
                         onRecoverPassword = { destination = "recovery" },
                         onExploreAsGuest = { destination = "explore" }
@@ -42,13 +49,41 @@ class MainActivity : ComponentActivity() {
                         onRequestRecovery = { request -> container.requestPasswordRecovery(request) },
                         onBackToLogin = { destination = "login" }
                     )
-                    else -> ExploreScreen(
+                    "profile" -> currentUser?.let { profile ->
+                        ProfileScreen(
+                            profile = profile,
+                            onSave = { updatedProfile ->
+                                val result = container.updateProfile(updatedProfile)
+                                if (result == ProfileUpdateResult.UPDATED) {
+                                    currentUser = updatedProfile.copy(role = profile.role)
+                                }
+                                result
+                            },
+                            onBack = { destination = "explore" },
+                            onLogout = {
+                                currentUser = null
+                                destination = "explore"
+                            }
+                        )
+                    } ?: ExploreScreen(
                         onLoginClick = { destination = "login" },
                         getCourts = container.getCourts,
                         getReservations = container.getReservations,
                         searchCourts = container.searchCourts,
                         isReservationAvailable = container.isReservationAvailable,
                         requestReservation = container.requestReservation
+                    )
+                    else -> ExploreScreen(
+                        onLoginClick = { destination = "login" },
+                        getCourts = container.getCourts,
+                        getReservations = container.getReservations,
+                        searchCourts = container.searchCourts,
+                        isReservationAvailable = container.isReservationAvailable,
+                        requestReservation = container.requestReservation,
+                        currentUser = currentUser,
+                        onProfileClick = {
+                            destination = if (currentUser == null) "login" else "profile"
+                        }
                     )
                 }
             }
