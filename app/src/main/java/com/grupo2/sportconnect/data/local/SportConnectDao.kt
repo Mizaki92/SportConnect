@@ -1,0 +1,49 @@
+package com.grupo2.sportconnect.data.local
+
+import androidx.room.Dao
+import androidx.room.Embedded
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Relation
+import androidx.room.Transaction
+
+@Dao
+interface SportConnectDao {
+    @Transaction
+    @Query("SELECT * FROM courts ORDER BY name")
+    suspend fun getCourtsWithSlots(): List<CourtWithSlots>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertCourts(courts: List<CourtEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCourtSlots(slots: List<CourtSlotEntity>)
+
+    @Query("SELECT COUNT(*) FROM courts")
+    suspend fun getCourtCount(): Int
+
+    @Query("SELECT * FROM reservations ORDER BY date, startMinutes")
+    suspend fun getReservations(): List<ReservationEntity>
+
+    @Insert
+    suspend fun insertReservation(reservation: ReservationEntity): Long
+
+    @Query("SELECT * FROM accounts WHERE email = :email LIMIT 1")
+    suspend fun getAccountByEmail(email: String): AccountEntity?
+
+    @Query("SELECT * FROM accounts WHERE document = :document LIMIT 1")
+    suspend fun getAccountByDocument(document: String): AccountEntity?
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAccount(account: AccountEntity): Long
+
+    @Insert
+    suspend fun insertRecoveryRequest(request: RecoveryRequestEntity)
+}
+
+data class CourtWithSlots(
+    @Embedded val court: CourtEntity,
+    @Relation(parentColumn = "name", entityColumn = "courtName")
+    val slots: List<CourtSlotEntity>
+)

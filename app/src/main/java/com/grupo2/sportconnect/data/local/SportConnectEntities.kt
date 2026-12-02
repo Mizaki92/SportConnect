@@ -1,0 +1,69 @@
+package com.grupo2.sportconnect.data.local
+
+import androidx.room.Entity
+import androidx.room.ForeignKey
+import androidx.room.Index
+import androidx.room.PrimaryKey
+
+@Entity(tableName = "courts")
+data class CourtEntity(
+    @PrimaryKey val name: String,
+    val venue: String,
+    val address: String,
+    val sport: String,
+    val surface: String,
+    val features: String,
+    val hourlyPricePEN: Int,
+    val capacity: Int,
+    val conditions: String
+)
+
+@Entity(
+    tableName = "court_slots",
+    primaryKeys = ["courtName", "dayKey", "startMinutes"],
+    foreignKeys = [
+        ForeignKey(
+            entity = CourtEntity::class,
+            parentColumns = ["name"],
+            childColumns = ["courtName"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index("courtName")]
+)
+data class CourtSlotEntity(
+    val courtName: String,
+    val dayKey: String,
+    val startMinutes: Int,
+    val endMinutes: Int,
+    val availability: String
+)
+
+@Entity(
+    tableName = "reservations",
+    indices = [Index(value = ["courtName", "date", "startMinutes", "endMinutes"])]
+)
+data class ReservationEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val courtName: String,
+    val date: String,
+    val startMinutes: Int,
+    val endMinutes: Int,
+    val amountPEN: Int,
+    val status: String
+)
+
+@Entity(tableName = "accounts", indices = [Index(value = ["document"], unique = true)])
+data class AccountEntity(
+    @PrimaryKey val email: String,
+    val document: String,
+    val passwordHash: String,
+    val passwordSalt: String
+)
+
+@Entity(tableName = "recovery_requests")
+data class RecoveryRequestEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val type: String,
+    val identifier: String
+)

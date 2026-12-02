@@ -21,7 +21,9 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             SportConnectTheme {
-                val container = remember { SportConnectContainer.createDemo() }
+                val container = remember {
+                    SportConnectContainer.createDemo(applicationContext)
+                }
                 var destination by rememberSaveable { mutableStateOf("explore") }
                 when (destination) {
                     "login" -> LoginScreen(

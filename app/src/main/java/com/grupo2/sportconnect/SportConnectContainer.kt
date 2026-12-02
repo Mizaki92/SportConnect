@@ -1,9 +1,12 @@
 package com.grupo2.sportconnect
 
+import android.content.Context
+import com.grupo2.sportconnect.data.local.SportConnectDatabase
 import com.grupo2.sportconnect.data.remote.SportConnectApiService
 import com.grupo2.sportconnect.data.repository.ApiAuthRepository
 import com.grupo2.sportconnect.data.repository.ApiCourtRepository
 import com.grupo2.sportconnect.data.repository.InMemorySportConnectRepository
+import com.grupo2.sportconnect.data.repository.RoomSportConnectRepository
 import com.grupo2.sportconnect.domain.repository.AuthRepository
 import com.grupo2.sportconnect.domain.repository.CourtRepository
 import com.grupo2.sportconnect.domain.usecase.GetCourtsUseCase
@@ -27,8 +30,10 @@ class SportConnectContainer private constructor(
     val requestPasswordRecovery: RequestPasswordRecoveryUseCase
 ) {
     companion object {
-        fun createDemo(): SportConnectContainer {
-            val repository = InMemorySportConnectRepository()
+        fun createDemo(context: Context): SportConnectContainer {
+            val repository = RoomSportConnectRepository(
+                SportConnectDatabase.getInstance(context)
+            )
             return create(
                 courtRepository = repository,
                 authRepository = repository,

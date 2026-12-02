@@ -88,7 +88,7 @@ class InMemorySportConnectRepository(
         val password: String
     )
 
-    private fun demoCourts(): List<Court> = listOf(
+    internal fun demoCourts(): List<Court> = listOf(
         Court(
             name = "Cancha Sintética N.° 2",
             venue = "Complejo Los Cipreses",
@@ -182,8 +182,8 @@ class InMemorySportConnectRepository(
         }
 
     companion object {
-        const val DEMO_EMAIL = "carlos.deportes@ciudad.es"
-        const val DEMO_DOCUMENT = "74829103"
+        const val DEMO_EMAIL = "akira@gmail.com"
+        const val DEMO_DOCUMENT = "73150464"
         const val DEMO_PASSWORD = "Sport123"
     }
 }
